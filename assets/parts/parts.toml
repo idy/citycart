@@ -1,0 +1,88 @@
+# CityCart v1 Parts Registry Manifest (4 slots x Lv.1..4 stat tiers + 8 visible .glb models)
+[[parts]]
+id = "engine_stock"
+slot = "engine"
+min_level = 1
+max_level = 1
+mount = "attach"
+socket = "socket_engine"
+glb = "engine/stock/part.glb"
+name = "Stock Engine"
+name_zh = "原厂动力单元"
+
+[[parts]]
+id = "engine_turbo"
+slot = "engine"
+min_level = 2
+max_level = 4
+mount = "attach"
+socket = "socket_engine"
+glb = "engine/turbo/part.glb"
+name = "Twin-Turbo Supercharger"
+name_zh = "外露双蜗牛增压涡轮"
+
+[[parts]]
+id = "wheels_stock"
+slot = "wheels"
+min_level = 1
+max_level = 1
+mount = "replace"
+socket = "Wheel_*"
+glb = "wheels/stock/part.glb"
+name = "Street Slicks"
+name_zh = "原厂街跑宽胎"
+
+[[parts]]
+id = "wheels_slick_gold"
+slot = "wheels"
+min_level = 2
+max_level = 4
+mount = "replace"
+socket = "Wheel_*"
+glb = "wheels/slick_gold/part.glb"
+name = "Gold-Rim Racing Slicks"
+name_zh = "金圈竞技热熔宽胎"
+
+[[parts]]
+id = "nitro_single"
+slot = "nitro"
+min_level = 1
+max_level = 1
+mount = "attach"
+socket = "socket_exhaust"
+glb = "nitro/single/part.glb"
+name = "Single N2O Thruster"
+name_zh = "单管氮气加速筒"
+
+[[parts]]
+id = "nitro_twin_chrome"
+slot = "nitro"
+min_level = 2
+max_level = 4
+mount = "attach"
+socket = "socket_exhaust"
+glb = "nitro/twin_chrome/part.glb"
+name = "Twin Chrome Rocket Cannons"
+name_zh = "双联镀铬火箭氮气炮"
+
+[[parts]]
+id = "wing_ducktail"
+slot = "wing"
+min_level = 1
+max_level = 1
+mount = "attach"
+socket = "socket_wing"
+glb = "wing/ducktail/part.glb"
+name = "Low-Drag Ducktail"
+name_zh = "低阻碳纤鸭尾"
+
+[[parts]]
+id = "wing_carbon_gt"
+slot = "wing"
+min_level = 2
+max_level = 4
+mount = "attach"
+socket = "socket_wing"
+glb = "wing/carbon_gt/part.glb"
+name = "Carbon GT Aero Wing"
+name_zh = "双层碳纤 GT 大尾翼"

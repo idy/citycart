@@ -1,0 +1,49 @@
+id = "drift_lab"
+name = "Drift Lab Proving Ground"
+name_zh = "开放漂移练习场"
+region = "seed"
+license = "rookie"
+kit = "modern_metro"
+is_lab = true
+default_laps = 2
+f1_laps = 4
+road_width = 18.0
+sky_top = "#182848"
+sky_horizon = "#3A5A8C"
+fog_color = "#243B61"
+gold_ms = 52000
+silver_ms = 60000
+bronze_ms = 72000
+checkpoint_bonus_s = 10.5
+initial_rush_s = 20.0
+building_density = 0.25
+
+# Closed Catmull-Rom 3D control points [x, y, z, width_mult, bank_deg]
+# Designed with a long straight (cut-drift), 90-deg corner, sweeping S-curves, and wide hairpin!
+points = [
+  [   0.0, 0.0,   0.0, 1.15,  0.0],
+  [   0.0, 0.0,  95.0, 1.15,  0.0],
+  [  48.0, 0.0, 155.0, 1.10, -4.0],
+  [ 128.0, 0.0, 155.0, 1.05, -2.0],
+  [ 168.0, 0.0, 105.0, 1.15, -5.0],
+  [ 140.0, 0.0,  38.0, 1.10,  4.0],
+  [ 172.0, 0.0, -35.0, 1.15, -5.0],
+  [ 130.0, 0.0, -98.0, 1.15, -4.0],
+  [  48.0, 0.0, -96.0, 1.10, -2.0],
+  [   0.0, 0.0, -58.0, 1.15,  0.0],
+]
+
+# DRS zones [start_t, end_t] along normalized spline [0..1)
+drs_zones = [[0.01, 0.14], [0.78, 0.92]]
+# Pit lane range [start_t, end_t, lateral_offset_m]
+pit_lane = [0.88, 0.99, -11.5]
+# Checkpoint normalized positions along lap
+checkpoints = [0.16, 0.34, 0.52, 0.70, 0.86]
+# Boost pads [t, lateral_offset_m]
+boost_pads = [[0.08, 0.0], [0.46, 2.5], [0.82, -2.0]]
+
+[[landmarks]]
+block = "tower_glass_a"
+pos = [90.0, 0.0, 28.0]
+yaw_deg = 25.0
+scale = 1.0

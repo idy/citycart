@@ -1,0 +1,31 @@
+id = "ofo199"
+name = "OFO-199 Refund Bike"
+name_zh = "OFO-199 退押金小黄车"
+origin = "CN"
+license = "rookie"
+price = 0
+max_races = 12
+clunker_speed_mult = 0.80
+clunker_gag = "Chain rusted shut · Refund queue #16,580,000"
+clunker_gag_zh = "链条彻底锈死 · 押金排队第 #1658万位"
+passive = "refund_launch"
+passive_desc = "Scan-beep launch boost + forgiving drift recovery; earn 199 coins for trophy."
+passive_desc_zh = "起跑扫码滴一声强力起步喷 + 高弯中容错；累计赚满 199 金币弹成就。"
+default_paint = "#FACC15"
+default_flame = "#22D3EE"
+body_glb = "body.glb"
+lite_glb = "body_lite.glb"
+
+[stats]
+speed = 64
+drift = 70
+charge = 68
+nitro = 64
+
+[physics]
+wheelbase = 1.28
+track_width = 1.21
+drift_grip = 1.02
+charge_rate = 1.04
+launch_bonus = 1.15
+wall_keep = 0.92

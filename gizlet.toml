@@ -1,0 +1,104 @@
+id = "io.github.idy.citycart"
+name = "CityCart"
+version = "0.1.0"
+kind = "app"
+category = "game"
+subcategories = ["racing", "arcade"]
+description = "PopKart-style 3D street drift kart racer: master 120 Hz double-boost & cut-drift, upgrade meme karts, manage sudden clunker wear & scrap-for-coins, and battle across 6 modes including City F1 GP & World Tour."
+color = "#E53E29"
+license = "MIT"
+runtime = 1
+icon = "store/icon.png"
+cover = "store/cover.png"
+web_play = true
+screenshots = [
+    "docs/screenshots/title.png",
+    "docs/screenshots/race.png",
+    "docs/screenshots/garage.png",
+    "docs/screenshots/rush.png",
+    "docs/screenshots/f1.png",
+    "docs/screenshots/license.png",
+]
+
+[names]
+zh-CN = "城市卡丁车"
+
+[descriptions]
+zh-CN = "跑跑卡丁车手感 3D 城市街机漂移竞速：120 Hz 双喷/断位/拖漂微操、名梗精模车库改装与阶跃报废拆解经济，涵盖练习场、计时赛、卡点赛、末位淘汰、F1 城市进站大奖赛与巡回杯六大赛制及五级驾照。"
+
+[links]
+website = "https://github.com/idy/citycart"
+
+[about]
+en = "store/about.en.md"
+zh-CN = "store/about.zh-CN.md"
+
+[[controls]]
+button = "dpad"
+action = "Steer kart and navigate menus (left stick also steers)"
+actions = { zh-CN = "转向与菜单选择（左摇杆同步支持转向）" }
+
+[[controls]]
+button = "a"
+action = "Accelerate, tap for mini/double boost, or confirm"
+actions = { zh-CN = "油门、松点触发小喷/双喷，或确认选择" }
+
+[[controls]]
+button = "b"
+action = "Drift / cut-drift while racing, or go back in menus"
+actions = { zh-CN = "漂移/断位漂移，或在菜单中返回" }
+
+[[controls]]
+button = "x"
+action = "Fire N2O nitro boost or activate DRS"
+actions = { zh-CN = "释放氮气 N2O 或开启 DRS" }
+
+[[controls]]
+button = "y"
+action = "Reset kart onto center line"
+actions = { zh-CN = "赛道快速复位" }
+
+[[controls]]
+button = "l"
+action = "Drift / cut-drift (shoulder) or rotate garage camera left"
+actions = { zh-CN = "肩键漂移/断位，或车库视角左旋" }
+
+[[controls]]
+button = "r"
+action = "Fire N2O / DRS (shoulder) or rotate garage camera right"
+actions = { zh-CN = "肩键氮气/DRS，或车库视角右旋" }
+
+[[controls]]
+button = "select"
+action = "Switch language (Title) or exit Drift Lab"
+actions = { zh-CN = "主界面切换中英文，或退出练习场" }
+
+[[controls]]
+button = "start"
+action = "Pause race or open options menu"
+actions = { zh-CN = "暂停比赛或打开菜单" }
+
+[[packages]]
+target = "aarch64-unknown-linux-gnu"
+tier = "lite"
+entry = "bin/citycart"
+
+[[packages]]
+target = "x86_64-pc-windows-msvc"
+tier = "full"
+entry = "bin/citycart.exe"
+
+[[packages]]
+target = "aarch64-apple-darwin"
+tier = "full"
+entry = "bin/citycart"
+
+[[packages]]
+target = "x86_64-apple-darwin"
+tier = "full"
+entry = "bin/citycart"
+
+[[packages]]
+target = "wasm32-unknown-emscripten"
+tier = "full"
+entry = "index.html"

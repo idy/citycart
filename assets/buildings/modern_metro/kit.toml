@@ -1,0 +1,67 @@
+id = "modern_metro"
+name = "Modern Metro & Shanghai Bund Seed Kit"
+name_zh = "现代都市与上海外滩种子积木包"
+palette = "palette.png"
+
+[[blocks]]
+id = "street_low_a"
+role = "roadside"
+glb = "street_low_a.glb"
+weight = 3
+footprint = [8.0, 6.0]
+
+[[blocks]]
+id = "street_low_b"
+role = "roadside"
+glb = "street_low_b.glb"
+weight = 2
+footprint = [10.0, 7.0]
+
+[[blocks]]
+id = "tower_glass_a"
+role = "skyline"
+glb = "tower_glass_a.glb"
+weight = 3
+footprint = [10.0, 10.0]
+
+[[blocks]]
+id = "tower_pearl"
+role = "landmark"
+glb = "tower_pearl.glb"
+weight = 1
+footprint = [10.0, 10.0]
+
+[[blocks]]
+id = "viaduct_pillar"
+role = "structure"
+glb = "viaduct_pillar.glb"
+weight = 1
+footprint = [6.4, 2.2]
+
+[[blocks]]
+id = "barrier_neon"
+role = "barrier"
+glb = "barrier_neon.glb"
+weight = 1
+footprint = [4.0, 0.5]
+
+[[blocks]]
+id = "checkpoint_arch"
+role = "checkpoint"
+glb = "checkpoint_arch.glb"
+weight = 1
+footprint = [18.0, 1.6]
+
+[[blocks]]
+id = "streetlamp_tree"
+role = "prop"
+glb = "streetlamp_tree.glb"
+weight = 2
+footprint = [3.6, 2.0]
+
+[[blocks]]
+id = "coin"
+role = "pickup"
+glb = "coin.glb"
+weight = 1
+footprint = [0.9, 0.9]
