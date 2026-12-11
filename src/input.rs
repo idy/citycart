@@ -45,6 +45,7 @@ fn repeat(held: f32, down: bool, dt: f32) -> (f32, bool) {
 pub struct Controls {
     input: device::Input,
     cur: [bool; BUTTONS],
+    raw_dpad: [bool; 4], // true D-pad only (without analog stick bleed)
     prev: [bool; BUTTONS],
     taps: [bool; BUTTONS],
     held: [f32; 4],
@@ -68,6 +69,7 @@ impl Controls {
         Self {
             input: device::Input::new(config),
             cur: [false; BUTTONS],
+            raw_dpad: [false; 4],
             prev: [false; BUTTONS],
             taps: [false; BUTTONS],
             held: [0.0; 4],
@@ -107,6 +109,12 @@ impl Controls {
 
     fn apply_frame(&mut self, frame: &Frame, dt: f32) {
         let mut buttons = frame.mapped.buttons;
+        self.raw_dpad = [
+            buttons[Button::Up as usize],
+            buttons[Button::Down as usize],
+            buttons[Button::Left as usize],
+            buttons[Button::Right as usize],
+        ];
         self.stick = frame.mapped.sticks[0];
         let steer = STEER.max(self.input.config.deadzone[0]);
         let raw = frame.mapped.raw[0];
@@ -153,15 +161,15 @@ impl Controls {
     }
 
     /// Reads PopKart racing controls combining Gizlet handheld buttons + classic desktop keys.
+    /// Analog stick diagonals never accidentally trigger Brake!
     pub fn race_input(&self) -> RaceInput {
         let mut steer = 0i8;
-        if self.down(Button::Left) || self.stick.0 < -0.25 {
+        if self.raw_dpad[2] || self.stick.0 < -0.22 {
             steer -= 1;
         }
-        if self.down(Button::Right) || self.stick.0 > 0.25 {
+        if self.raw_dpad[3] || self.stick.0 > 0.22 {
             steer += 1;
         }
-        // Classic PopKart PC feel: Shift = Drift, Ctrl/Space/X/R1 = Nitro, R/Y = Reset, Up/W/A/R2 = Gas
         let (kb_shift, kb_ctrl, kb_r, kb_e) = if !cfg!(feature = "gizlet-os") {
             unsafe {
                 (
@@ -174,8 +182,8 @@ impl Controls {
         } else {
             (false, false, false, false)
         };
-        let throttle = self.down(Button::A) || self.down(Button::Up) || self.down(Button::R2);
-        let brake = self.down(Button::Down) || self.down(Button::L2);
+        let throttle = self.down(Button::A) || self.raw_dpad[0] || self.down(Button::R2);
+        let brake = self.raw_dpad[1] || self.down(Button::L2);
         let drift = self.down(Button::B) || self.down(Button::L1) || kb_shift;
         let nitro = self.down(Button::X) || self.down(Button::R1) || kb_ctrl;
         let reset = self.pressed(Button::Y) || kb_r;

@@ -258,7 +258,7 @@ fn main() {
     let mut flags = F::FLAG_VSYNC_HINT as u32;
     if !KMS && !cfg!(target_os = "emscripten") {
         flags |= F::FLAG_MSAA_4X_HINT as u32;
-        if !hidden {
+        if !hidden || std::env::var("CITYCART_TEST_HIDPI").is_ok_and(|v| v == "1") {
             flags |= F::FLAG_WINDOW_RESIZABLE as u32 | F::FLAG_WINDOW_HIGHDPI as u32;
         }
     }
@@ -386,13 +386,22 @@ fn main() {
 
         let view = ui::begin_frame();
         let (sky_top, sky_hor) = app.sky_colors();
+        let (cx, cy, cw, ch, fw, fh) = ui::canvas_rect(view);
 
         // Pre-BeginDrawing() 448x336 offscreen FBO pass on Gizlet OS (single main-FB pass on Panfrost!)
         let used_fbo = app.r3d.begin_handheld_fbo();
         if used_fbo {
             unsafe { ffi::ClearBackground(sky_hor) };
-            ui::grad_v(0.0, 0.0, 448.0, 224.0, sky_top, sky_hor);
-            app.render_3d();
+            let fbo_cam = ffi::Camera2D {
+                offset: ffi::Vector2 { x: 0.0, y: 0.0 },
+                target: ffi::Vector2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+                zoom: 448.0 / ui::W,
+            };
+            unsafe { ffi::BeginMode2D(fbo_cam) };
+            ui::draw_sky_backdrop(sky_top, sky_hor, app.time_s);
+            unsafe { ffi::EndMode2D() };
+            app.render_3d(0, 0, 448, 336, 448, 336);
             app.r3d.end_handheld_fbo();
         }
 
@@ -410,11 +419,19 @@ fn main() {
         }
 
         if used_fbo {
-            app.r3d.blit_handheld_fbo(sw, sh);
+            let scale = fw as f32 / unsafe { ffi::GetScreenWidth() }.max(1) as f32;
+            app.r3d.blit_handheld_fbo(
+                cx as f32 / scale,
+                cy as f32 / scale,
+                cw as f32 / scale,
+                ch as f32 / scale,
+            );
         } else {
-            // Crisp sky gradient + full-res 3D pass on Desktop / Web
-            ui::grad_v(0.0, 0.0, sw, sh * 0.56, sky_top, sky_hor);
-            app.render_3d();
+            // Crisp sky backdrop + clouds drawn inside 640x480 logical Camera2D, then pixel-exact 3D pass!
+            unsafe { ffi::BeginMode2D(ui::camera2d(view)) };
+            ui::draw_sky_backdrop(sky_top, sky_hor, app.time_s);
+            unsafe { ffi::EndMode2D() };
+            app.render_3d(cx, fh - cy - ch, cw, ch, fw, fh);
         }
 
         unsafe { ffi::BeginMode2D(ui::camera2d(view)) };

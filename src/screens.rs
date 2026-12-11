@@ -100,6 +100,7 @@ impl App {
     pub fn start_race(&mut self, mode: RaceMode, track_id: &str, exam_id: Option<&'static str>, tour: Option<TourState>) {
         let sim = RaceSession::new(&self.reg, &self.save, mode, track_id, exam_id, tour);
         self.r3d.cam_initialized = false;
+        self.r3d.clear_skids();
         self.sim = Some(sim);
         self.sim_accum = 0.0;
         self.pause_sel = None;
@@ -480,25 +481,25 @@ impl App {
         }
     }
 
-    /// Renders the 3D viewport (either into the 448×336 handheld FBO before BeginDrawing, or directly).
-    pub fn render_3d(&mut self) {
+    /// Renders the 3D viewport into explicit framebuffer rectangle `(vp_x, vp_y, vp_w, vp_h)`.
+    pub fn render_3d(&mut self, vp_x: i32, vp_y: i32, vp_w: i32, vp_h: i32, fb_w: i32, fb_h: i32) {
         match self.screen {
             Screen::Race | Screen::Result => {
                 if let Some(sim) = &self.sim {
-                    self.r3d.draw_race_3d(&self.reg, sim, self.time_s);
+                    self.r3d.draw_race_3d(&self.reg, sim, self.time_s, vp_x, vp_y, vp_w, vp_h, fb_w, fb_h);
                 }
             }
             Screen::Title => {
                 let kart = self.save.active_kart().clone();
-                self.r3d.draw_showroom_3d(&self.reg, &kart, self.orbit_yaw, self.time_s, true);
+                self.r3d.draw_showroom_3d(&self.reg, &kart, self.orbit_yaw, self.time_s, true, vp_x, vp_y, vp_w, vp_h, fb_w, fb_h);
             }
             Screen::Garage => {
                 let kart = self.save.active_kart().clone();
-                self.r3d.draw_showroom_3d(&self.reg, &kart, self.orbit_yaw, self.time_s, false);
+                self.r3d.draw_showroom_3d(&self.reg, &kart, self.orbit_yaw, self.time_s, false, vp_x, vp_y, vp_w, vp_h, fb_w, fb_h);
             }
             Screen::Modes | Screen::License => {
                 let kart = self.save.active_kart().clone();
-                self.r3d.draw_showroom_3d(&self.reg, &kart, self.orbit_yaw, self.time_s, true);
+                self.r3d.draw_showroom_3d(&self.reg, &kart, self.orbit_yaw, self.time_s, true, vp_x, vp_y, vp_w, vp_h, fb_w, fb_h);
             }
         }
     }
@@ -507,7 +508,7 @@ impl App {
         if let Some(sim) = &self.sim {
             (parse_hex_color(&sim.track_def.sky_top), parse_hex_color(&sim.track_def.sky_horizon))
         } else {
-            (rgb(0x1D5FB8), rgb(0xA6D8FA))
+            (rgb(0x1677D2), rgb(0xBAE6FD))
         }
     }
 
@@ -535,96 +536,89 @@ impl App {
         let kart = self.save.active_kart();
         let vdef = self.reg.vehicle(&kart.vehicle_id);
 
-        // Top wallet & license header strip
-        ui::rrect(16.0, 14.0, 608.0, 34.0, 10.0, rgba(0x0F172A, 0.80));
-        ui::pill_tag(self.save.license.code(), 24.0, 21.0, pal::GOLD, pal::NAVY);
-        ui::text(
-            self.save.license.name(zh),
-            92.0,
-            23.0,
-            13.5,
-            pal::CREAM,
-            true,
-            Align::Left,
-        );
-        ui::text(
-            self.save.license.speed_class().label(),
-            215.0,
+        // Open, vibrant PopKart Title Screen: NO dark opaque wall hiding the sunny Bund waterfront!
+        // Top-right compact floating wallet + license badge
+        ui::rrect(354.0, 14.0, 270.0, 32.0, 16.0, rgba(0x131D36, 0.84));
+        ui::pill_tag(self.save.license.code(), 360.0, 20.0, pal::GOLD, pal::INK);
+        ui::text(self.save.license.speed_class().label(), 432.0, 23.0, 11.5, pal::CYAN, true, Align::Left);
+        ui::text(&format!("{} COINS", self.save.coins), 612.0, 22.0, 13.5, pal::GOLD, true, Align::Right);
+
+        // Bold outlined arcade logo floating directly over sunny sky!
+        ui::text_outline("CITYCART", 24.0, 18.0, 42.0, pal::GOLD, Align::Left);
+        ui::checker_bar(24.0, 64.0, 236.0, 10.0);
+        ui::text_outline(
+            if zh { "城市卡丁车 · 上海外滩街头漂移" } else { "STREET POPKART DRIFT RACER" },
             24.0,
-            12.0,
-            pal::CYAN,
-            false,
-            Align::Left,
-        );
-        let coin_str = format!("COINS  {}", self.save.coins);
-        ui::text(&coin_str, 610.0, 22.0, 14.5, pal::GOLD, true, Align::Right);
-
-        // Left hero branding + menu card (leaving right 52% clean for 3D Blender Kart showcase!)
-        ui::panel(16.0, 62.0, 288.0, 368.0, 0.88);
-        ui::text_shadow("CITYCART", 32.0, 74.0, 34.0, pal::GOLD, true, Align::Left);
-        ui::text(
-            if zh { "城市卡丁车 · 街头漂移竞速" } else { "STREET POPKART DRIFT RACER" },
-            34.0,
-            114.0,
-            13.5,
-            pal::CYAN,
-            true,
+            78.0,
+            15.0,
+            pal::WHITE,
             Align::Left,
         );
 
-        // Active kart mini-card
-        ui::rrect(28.0, 140.0, 264.0, 62.0, 8.0, rgba(0x1E293B, 0.88));
+        // Sleek floating active kart badge
+        ui::rrect(22.0, 110.0, 258.0, 50.0, 12.0, rgba(0x131D36, 0.82));
         let kname = if zh { &vdef.name_zh } else { &vdef.name };
-        ui::text(kname, 38.0, 148.0, 13.5, pal::CREAM, true, Align::Left);
+        ui::text(kname, 34.0, 118.0, 13.5, pal::WHITE, true, Align::Left);
         if kart.clunker {
-            ui::pill_tag(if zh { "报废 -20%" } else { "CLUNKER" }, 214.0, 146.0, pal::CORAL, pal::CREAM);
+            ui::pill_tag(if zh { "报废 -20%" } else { "CLUNKER" }, 204.0, 116.0, pal::CORAL, pal::WHITE);
         } else {
             let rem = format!("{}/{}", kart.remaining_races(), kart.max_races);
-            ui::pill_tag(&rem, 232.0, 146.0, pal::EMERALD, pal::NAVY);
+            ui::pill_tag(&rem, 222.0, 116.0, pal::EMERALD, pal::INK);
         }
-        let sub = format!(
-            "{}  Lv.{}/{}/{}/{}",
-            if zh { "四槽改装" } else { "TUNE" },
-            kart.upgrades.engine,
-            kart.upgrades.wheels,
-            kart.upgrades.nitro,
-            kart.upgrades.ecu
+        ui::text(
+            &format!(
+                "{} Lv.{}/{}/{}/{}",
+                if zh { "四槽改装" } else { "TUNE" },
+                kart.upgrades.engine,
+                kart.upgrades.wheels,
+                kart.upgrades.nitro,
+                kart.upgrades.ecu
+            ),
+            34.0,
+            138.0,
+            11.5,
+            pal::CYAN,
+            true,
+            Align::Left,
         );
-        ui::text(&sub, 38.0, 174.0, 12.0, pal::MUTED, false, Align::Left);
 
+        // Vibrant floating arcade menu pills!
         let items = if zh {
             [
-                ("极速开跑 · 上海外滩", "直接发车计时赛 / 幽灵车对决"),
-                ("赛事与赛道 (6 大模式)", "练习场 · 卡点 · 淘汰 · F1大奖赛 · 巡回赛"),
-                ("车库与改装工坊", "买新车 · 四槽位改装 · 涂装 · 报废换币"),
-                ("驾照考场 (L3 → PRO)", "解锁 S1-S4 速度等级与高额奖金"),
+                ("极速开跑 · 上海外滩", "立即发车计时赛 / 幽灵车对决"),
+                ("六大赛事与赛道", "练习场 · 卡点 · 淘汰 · F1大奖赛 · 巡回赛"),
+                ("3D 车库与改装工坊", "买名梗新车 · 四槽位改装 · 涂装 · 报废换币"),
+                ("驾照考场 (L3 → PRO)", "解锁 S1-S4 极速等级与高额奖金"),
             ]
         } else {
             [
                 ("QUICK RACE · SHANGHAI", "Launch straight into Bund Time Attack"),
-                ("MODES & TRACKS (6 MODES)", "Drift Lab · Hot Gate · Knockout · F1 GP · Tour"),
-                ("GARAGE & TUNING", "Buy Cars · 4-Slot Upgrades · Paint · Scrap"),
+                ("6 MODES & CIRCUITS", "Drift Lab · Hot Gate · Knockout · F1 GP · Tour"),
+                ("3D GARAGE & TUNING", "Buy Cars · 4-Slot Upgrades · Paint · Scrap"),
                 ("LICENSE HALL (L3 → PRO)", "Pass exams to unlock S1–S4 speed classes"),
             ]
         };
 
         for (i, (title, desc)) in items.iter().enumerate() {
-            let y = 216.0 + i as f32 * 51.0;
+            let y = 176.0 + i as f32 * 58.0;
             let sel = i == self.title_sel;
+            let x = if sel { 30.0 } else { 22.0 };
             if sel {
-                ui::panel_border(28.0, y, 264.0, 44.0, rgba(0x1D4ED8, 0.85), pal::GOLD);
+                ui::panel_border(x, y, 266.0, 48.0, pal::RED, pal::GOLD);
+                ui::text_shadow(title, x + 14.0, y + 7.0, 15.0, pal::GOLD, true, Align::Left);
+                ui::text(desc, x + 14.0, y + 27.0, 11.0, pal::WHITE, true, Align::Left);
             } else {
-                ui::rrect(28.0, y, 264.0, 44.0, 8.0, rgba(0x1E293B, 0.72));
+                ui::panel_border(x, y, 258.0, 46.0, rgba(0x172442, 0.84), rgba(0xFFFFFF, 0.25));
+                ui::text(title, x + 14.0, y + 6.0, 14.0, pal::WHITE, true, Align::Left);
+                ui::text(desc, x + 14.0, y + 25.0, 10.5, pal::MUTED, false, Align::Left);
             }
-            ui::text(title, 40.0, y + 6.0, 14.0, if sel { pal::GOLD } else { pal::CREAM }, true, Align::Left);
-            ui::text(desc, 40.0, y + 25.0, 11.0, if sel { pal::CREAM } else { pal::MUTED }, false, Align::Left);
         }
 
-        // Right bottom badge naming the showcased kart passive (auto-sized with safe padding!)
+        // Right bottom badge naming the showcased kart passive
         let ptxt = if zh { &vdef.passive_desc_zh } else { &vdef.passive_desc };
         let pw = (ui::measure(ptxt, 10.8, true) + 24.0).min(312.0);
         let px = (ui::W - 14.0 - pw).max(314.0);
-        ui::rrect(px, 398.0, pw, 32.0, 10.0, rgba(0x0F172A, 0.84));
+        ui::rrect(px, 398.0, pw, 32.0, 16.0, rgba(0x131D36, 0.84));
         ui::text(ptxt, px + pw * 0.5, 407.0, 10.8, pal::GOLD, true, Align::Center);
 
         ui::prompts(&[
@@ -1085,69 +1079,71 @@ impl App {
         let p = sim.player();
         let eff = sim.effective_mode();
 
-        // Top-Left Race Telemetry Card
-        ui::panel(14.0, 12.0, 232.0, 74.0, 0.82);
-        let tname = if zh { &sim.track_def.name_zh } else { &sim.track_def.name };
-        ui::text(tname, 26.0, 19.0, 13.0, pal::GOLD, true, Align::Left);
-
-        if eff == RaceMode::CheckpointRush {
-            let tcol = if sim.rush_timer_s < 6.0 { pal::CORAL } else { pal::EMERALD };
-            ui::text(&format!("{:.1}s", sim.rush_timer_s), 26.0, 38.0, 24.0, tcol, true, Align::Left);
-            ui::text(
-                &format!("GATE #{}", sim.rush_gates),
-                126.0,
-                44.0,
-                15.0,
-                pal::CYAN,
-                true,
-                Align::Left,
-            );
+        // Anime radial boost speedlines whenever Nitro / Double-Boost / DRS is firing!
+        let boost_lvl = if p.nitro_active_t > 0.0 || p.drs_active {
+            1.0
+        } else if p.mini_boost_t > 0.0 || p.pad_boost_t > 0.0 {
+            0.65
         } else {
+            0.0
+        };
+        if boost_lvl > 0.0 {
+            ui::draw_speedlines(boost_lvl, self.time_s, if p.nitro_active_t > 0.0 { pal::CYAN } else { pal::GOLD });
+        }
+
+        // Clean, zero-clutter PopKart Top-Left Rank & Lap HUD!
+        if eff == RaceMode::CheckpointRush {
+            let tcol = if sim.rush_timer_s < 6.0 { pal::CORAL } else { pal::GOLD };
+            ui::text_outline(&format!("{:.1}s", sim.rush_timer_s), 20.0, 12.0, 34.0, tcol, Align::Left);
+            ui::pill_tag(&format!("HOT GATE #{}", sim.rush_gates), 20.0, 52.0, pal::EMERALD, pal::INK);
+        } else {
+            if sim.active_racer_count() > 1 {
+                let place = sim.player_place();
+                let ord = match place {
+                    1 => "1st",
+                    2 => "2nd",
+                    3 => "3rd",
+                    _ => "4th",
+                };
+                ui::text_outline(ord, 20.0, 10.0, 38.0, if place == 1 { pal::GOLD } else { pal::WHITE }, Align::Left);
+                ui::text_outline(&format!("/ {}", sim.active_racer_count()), 94.0, 26.0, 17.0, pal::MUTED, Align::Left);
+            }
+            let lap_y = if sim.active_racer_count() > 1 { 54.0 } else { 14.0 };
             let lap_s = if eff == RaceMode::DriftLab {
-                if zh { "自由练习 (不耗里程)".into() } else { "FREE DRIFT LAB".into() }
+                if zh { "自由漂移练习场".into() } else { "FREE DRIFT LAB".into() }
             } else if eff == RaceMode::CityF1GP && sim.f1_phase == F1Phase::Qualifying {
                 if zh { "F1 Q1 排位飞驰圈".into() } else { "F1 Q1 QUALIFYING".into() }
             } else {
-                format!("LAP {}/{}", p.lap.min(sim.total_laps), sim.total_laps)
+                format!("LAP {}/{}  ·  {}", p.lap.min(sim.total_laps), sim.total_laps, format_time_ms((sim.race_time_s * 1000.0) as u32))
             };
-            ui::text(&lap_s, 26.0, 38.0, 16.0, pal::CREAM, true, Align::Left);
-            let time_s = format_time_ms((sim.race_time_s * 1000.0) as u32);
-            ui::text(&time_s, 26.0, 61.0, 13.5, pal::CYAN, true, Align::Left);
-            if sim.active_racer_count() > 1 {
-                ui::text(
-                    &format!("P{}/{}", sim.player_place(), sim.active_racer_count()),
-                    232.0,
-                    38.0,
-                    22.0,
-                    pal::GOLD,
-                    true,
-                    Align::Right,
-                );
-            }
+            let lw = ui::measure(&lap_s, 13.0, true) + 22.0;
+            ui::rrect(18.0, lap_y, lw, 24.0, 12.0, rgba(0x131D36, 0.80));
+            ui::text(&lap_s, 29.0, lap_y + 4.5, 13.0, pal::WHITE, true, Align::Left);
         }
 
-        // Clunker or Tofu Water Cup badge under top-left panel
+        // Clunker or Tofu Water Cup badge
+        let badge_y = if eff == RaceMode::CheckpointRush || sim.active_racer_count() > 1 { 84.0 } else { 46.0 };
         if p.clunker {
-            ui::pill_tag(if zh { "⚠ 报废车 -20%" } else { "⚠ CLUNKER -20%" }, 14.0, 92.0, pal::CORAL, pal::CREAM);
+            ui::pill_tag(if zh { "⚠ 报废车 -20%" } else { "⚠ CLUNKER -20%" }, 18.0, badge_y, pal::CORAL, pal::WHITE);
         } else if p.vehicle_def.passive == "tofu_water_cup" {
-            ui::rrect(14.0, 92.0, 178.0, 22.0, 7.0, rgba(0x0F172A, 0.80));
-            ui::text(if zh { "豆腐水杯" } else { "WATER CUP" }, 22.0, 96.0, 11.0, pal::CYAN, true, Align::Left);
-            ui::bar(94.0, 98.0, 90.0, 9.0, p.water_level, pal::SKY);
+            ui::rrect(18.0, badge_y, 172.0, 22.0, 11.0, rgba(0x131D36, 0.80));
+            ui::text(if zh { "水杯" } else { "WATER" }, 28.0, badge_y + 4.0, 11.5, pal::CYAN, true, Align::Left);
+            ui::bar(72.0, badge_y + 6.5, 108.0, 9.0, p.water_level, pal::SKY);
         }
 
-        // City F1 GP Pit/Tire/DRS widget
+        // City F1 GP compact Tire / Pit / DRS badge
         if eff == RaceMode::CityF1GP {
-            ui::panel(14.0, 120.0, 186.0, 72.0, 0.84);
+            ui::panel(18.0, 112.0, 178.0, 62.0, 0.82);
             ui::text(
-                &format!("TIRE {:.0}%  PIT {}/1", p.tire_wear * 100.0, p.pit_stops_done),
-                24.0,
-                128.0,
-                12.5,
+                &format!("TIRE {:.0}%   PIT {}/1", p.tire_wear * 100.0, p.pit_stops_done),
+                28.0,
+                119.0,
+                12.0,
                 if p.tire_wear < 0.35 { pal::CORAL } else { pal::EMERALD },
                 true,
                 Align::Left,
             );
-            ui::bar(24.0, 148.0, 166.0, 9.0, p.tire_wear, if p.tire_wear < 0.35 { pal::CORAL } else { pal::EMERALD });
+            ui::bar(28.0, 137.0, 158.0, 8.0, p.tire_wear, if p.tire_wear < 0.35 { pal::CORAL } else { pal::EMERALD });
             let drs_txt = if p.drs_active {
                 "DRS OPEN +14%"
             } else if p.drs_available {
@@ -1157,9 +1153,9 @@ impl App {
             };
             ui::text(
                 drs_txt,
-                24.0,
-                166.0,
-                12.0,
+                28.0,
+                151.0,
+                11.5,
                 if p.drs_active || p.drs_available { pal::CYAN } else { pal::MUTED },
                 true,
                 Align::Left,
@@ -1168,10 +1164,10 @@ impl App {
 
         // Drift Lab Live Telemetry widget (bottom-left)
         if eff == RaceMode::DriftLab {
-            ui::panel(14.0, 356.0, 232.0, 110.0, 0.86);
+            ui::panel(16.0, 356.0, 224.0, 108.0, 0.84);
             ui::text(
-                if zh { "漂移训练遥测 TELEMETRY" } else { "DRIFT LAB TELEMETRY" },
-                24.0,
+                if zh { "漂移遥测 TELEMETRY" } else { "DRIFT TELEMETRY" },
+                26.0,
                 364.0,
                 12.0,
                 pal::GOLD,
@@ -1179,25 +1175,25 @@ impl App {
                 Align::Left,
             );
             let deg = p.slip_angle.to_degrees().abs();
-            ui::text(&format!("SLIP: {deg:4.1}°"), 24.0, 384.0, 12.5, pal::CYAN, true, Align::Left);
+            ui::text(&format!("SLIP: {deg:4.1}°"), 26.0, 384.0, 12.5, pal::CYAN, true, Align::Left);
             ui::text(
                 &format!("MINI {} · DBL {} · CUT {} · DRAG {}", p.mini_count, p.double_count, p.cut_count, p.drag_count),
-                24.0,
+                26.0,
                 404.0,
-                11.5,
-                pal::CREAM,
+                11.0,
+                pal::WHITE,
                 false,
                 Align::Left,
             );
             let win_label = if p.mini_window > 0.0 {
-                if zh { "⚡ 点按油门触发小喷!" } else { "⚡ TAP GAS: MINI-BOOST!" }
+                if zh { "⚡ 小喷触发中!" } else { "⚡ MINI-BOOST!" }
             } else if p.double_window > 0.0 {
-                if zh { "⚡⚡ 再点油门双喷!" } else { "⚡⚡ TAP AGAIN: DOUBLE!" }
+                if zh { "⚡⚡ 点按油门双喷!" } else { "⚡⚡ TAP GAS: DOUBLE!" }
             } else {
-                if zh { "Shift/B 漂移 · X/Ctrl 氮气" } else { "Shift/B Drift · X/Ctrl Nitro" }
+                if zh { "L1/B 漂移 · R1/X 氮气" } else { "L1/B Drift · R1/X Nitro" }
             };
-            ui::text(win_label, 24.0, 426.0, 12.0, if p.mini_window > 0.0 || p.double_window > 0.0 { pal::GOLD } else { pal::MUTED }, true, Align::Left);
-            ui::bar(24.0, 446.0, 212.0, 8.0, (p.mini_window / 0.40).max(p.double_window / 0.85), pal::GOLD);
+            ui::text(win_label, 26.0, 424.0, 11.5, if p.mini_window > 0.0 || p.double_window > 0.0 { pal::GOLD } else { pal::MUTED }, true, Align::Left);
+            ui::bar(26.0, 444.0, 204.0, 8.0, (p.mini_window / 0.40).max(p.double_window / 0.85), pal::GOLD);
         }
 
         // Top-Right Vector Minimap + Coins
@@ -1206,54 +1202,55 @@ impl App {
         // Center-Top Countdown, Technique Popups, and Pit/Knockout Banners
         if sim.countdown_t > 0.0 {
             let n = sim.countdown_t.ceil() as i32;
-            ui::text_shadow(&format!("{n}"), ui::W * 0.5, 130.0, 64.0, pal::GOLD, true, Align::Center);
-            ui::text_shadow(
+            ui::text_outline(&format!("{n}"), ui::W * 0.5, 120.0, 72.0, pal::GOLD, Align::Center);
+            ui::text_outline(
                 if zh { "绿灯瞬间按油门触发起步超级喷!" } else { "TAP GAS ON GO FOR SUPER LAUNCH!" },
                 ui::W * 0.5,
                 205.0,
-                13.5,
-                pal::CREAM,
-                true,
+                14.5,
+                pal::WHITE,
                 Align::Center,
             );
         } else if let Some((ref msg, _)) = sim.banner {
             let w = ui::measure(msg, 14.0, true) + 28.0;
-            ui::rrect((ui::W - w) * 0.5, 92.0, w, 28.0, 14.0, rgba(0x0F172A, 0.88));
-            ui::text(msg, ui::W * 0.5, 98.0, 14.0, pal::GOLD, true, Align::Center);
+            ui::rrect((ui::W - w) * 0.5, 86.0, w, 28.0, 14.0, rgba(0x131D36, 0.86));
+            ui::text(msg, ui::W * 0.5, 92.0, 14.0, pal::GOLD, true, Align::Center);
         }
 
         if let Some((tech, lt)) = p.last_tech {
-            let y = 128.0 - (1.8 - lt).min(0.3) * 14.0;
-            ui::text_shadow(tech.label(zh), ui::W * 0.5, y, 21.0, pal::GOLD, true, Align::Center);
+            let y = 122.0 - (1.8 - lt).min(0.3) * 14.0;
+            ui::text_outline(tech.label(zh), ui::W * 0.5, y, 24.0, pal::GOLD, Align::Center);
         }
 
-        // Bottom-Right PopKart Speedometer + 2-Bottle N2O HUD!
-        ui::panel(430.0, 384.0, 196.0, 84.0, 0.86);
+        // Classic PopKart Bottom-Center N2O Charge Bar + 2 Glowing Bottles!
+        let nx = 216.0;
+        let ny = 434.0;
+        for b in 0..2u8 {
+            let bx = nx - 58.0 + b as f32 * 28.0;
+            let filled = p.nitro_bottles > b;
+            ui::panel_border(bx, ny - 10.0, 24.0, 34.0, if filled { pal::CYAN } else { rgba(0x1E293B, 0.72) }, if filled { pal::WHITE } else { rgba(0xFFFFFF, 0.25) });
+            ui::text("N2", bx + 12.0, ny + 1.0, 10.5, if filled { pal::INK } else { pal::MUTED }, true, Align::Center);
+        }
+        ui::rrect(nx + 4.0, ny - 6.0, 206.0, 26.0, 13.0, rgba(0x131D36, 0.80));
+        ui::text("N2O", nx + 14.0, ny, 12.0, pal::CYAN, true, Align::Left);
+        ui::bar(nx + 48.0, ny + 1.0, 152.0, 12.0, p.nitro_gauge, if p.nitro_active_t > 0.0 { pal::GOLD } else { pal::CYAN });
+
+        // Bottom-Right Bold Outlined Arcade Speedometer (zero heavy box!)
         let kmh = p.kmh(sim.class).round() as u32;
         let spd_col = if p.nitro_active_t > 0.0 {
             pal::CYAN
         } else if p.mini_boost_t > 0.0 {
             pal::GOLD
         } else {
-            pal::CREAM
+            pal::WHITE
         };
-        ui::text(&format!("{kmh:3}"), 518.0, 392.0, 34.0, spd_col, true, Align::Right);
-        ui::text("km/h", 524.0, 412.0, 12.5, pal::MUTED, true, Align::Left);
-
-        // 2 N2O Bottle badges
-        for b in 0..2u8 {
-            let bx = 568.0 + b as f32 * 26.0;
-            let filled = p.nitro_bottles > b;
-            ui::rrect(bx, 394.0, 22.0, 34.0, 6.0, if filled { pal::CYAN } else { rgba(0x334155, 0.7) });
-            ui::text("N2", bx + 11.0, 405.0, 10.5, if filled { pal::NAVY } else { pal::MUTED }, true, Align::Center);
-        }
-        // N2O Charge gauge bar
-        ui::text("N2O", 442.0, 441.0, 11.5, pal::CYAN, true, Align::Left);
-        ui::bar(474.0, 442.0, 140.0, 13.0, p.nitro_gauge, if p.nitro_active_t > 0.0 { pal::GOLD } else { pal::CYAN });
+        ui::text_outline(&format!("{kmh:3}"), 580.0, 412.0, 42.0, spd_col, Align::Right);
+        ui::text_outline("km/h", 584.0, 434.0, 14.0, pal::GOLD, Align::Left);
+        ui::bar(494.0, 456.0, 130.0, 7.0, (kmh as f32 / 270.0).clamp(0.0, 1.0), spd_col);
 
         // Pause Overlay
         if let Some(sel) = self.pause_sel {
-            ui::rrect(0.0, 0.0, ui::W, ui::H, 0.0, rgba(0x020617, 0.68));
+            ui::rrect(0.0, 0.0, ui::W, ui::H, 0.0, rgba(0x020617, 0.65));
             ui::panel_border(180.0, 124.0, 280.0, 232.0, pal::CARD, pal::GOLD);
             ui::text(if zh { "游戏暂停" } else { "PAUSED" }, 320.0, 140.0, 22.0, pal::GOLD, true, Align::Center);
             let assist_s = if zh {

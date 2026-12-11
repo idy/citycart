@@ -113,7 +113,10 @@ impl TrackGeom {
             arc[i + 1] = arc[i] + d;
         }
         let total_len = arc[raw_pts.len()].max(10.0);
-        let seg_count = ((total_len / 2.5).round() as usize).clamp(80, 1200);
+        let is_handheld = cfg!(feature = "gizlet-os")
+            || std::env::var("CITYCART_HANDHELD_SIM").is_ok_and(|v| v == "1");
+        let seg_div = if is_handheld { 4.2 } else { 2.5 };
+        let seg_count = ((total_len / seg_div).round() as usize).clamp(80, 1200);
         let seg_step = total_len / seg_count as f32;
 
         let mut positions = Vec::with_capacity(seg_count);
@@ -230,15 +233,39 @@ impl TrackGeom {
                 if !clear {
                     continue;
                 }
-                let face_yaw = if side > 0.0 { yaw - std::f32::consts::FRAC_PI_2 } else { yaw + std::f32::consts::FRAC_PI_2 };
-                // Streetlamp & tree every step
-                buildings.push(BuildingPlacement {
-                    block_id: "streetlamp_tree".into(),
-                    pos: v3(seg.pos.x + seg.right.x * (side * (seg.half_width + 2.8)), seg.pos.y, seg.pos.z + seg.right.z * (side * (seg.half_width + 2.8))),
-                    yaw: face_yaw,
-                    scale: 1.0,
-                    chunk_idx,
-                });
+                // Building front (+Z in glTF) faces inward toward the road!
+                let face_yaw = if side > 0.0 {
+                    yaw + std::f32::consts::FRAC_PI_2
+                } else {
+                    yaw - std::f32::consts::FRAC_PI_2
+                };
+                // Streetlamp & lush tree on sidewalk every step (every 2nd step on opposite side for clean rhythm)
+                if ((cur_s as u32 / 18) + if side > 0.0 { 0 } else { 1 }) % 2 == 0 {
+                    buildings.push(BuildingPlacement {
+                        block_id: "streetlamp_tree".into(),
+                        pos: v3(
+                            seg.pos.x + seg.right.x * (side * (seg.half_width + 3.4)),
+                            seg.pos.y,
+                            seg.pos.z + seg.right.z * (side * (seg.half_width + 3.4)),
+                        ),
+                        yaw: face_yaw,
+                        scale: 1.0,
+                        chunk_idx,
+                    });
+                } else if !def.is_lab {
+                    // Trackside racing sponsor banner board along sidewalk edge
+                    buildings.push(BuildingPlacement {
+                        block_id: "barrier_neon".into(),
+                        pos: v3(
+                            seg.pos.x + seg.right.x * (side * (seg.half_width + 2.6)),
+                            seg.pos.y,
+                            seg.pos.z + seg.right.z * (side * (seg.half_width + 2.6)),
+                        ),
+                        yaw: face_yaw,
+                        scale: 1.0,
+                        chunk_idx,
+                    });
+                }
                 if !roadside_blocks.is_empty() && (h % 100) < (def.building_density * 100.0) as u32 {
                     let bid = if (h % 5 == 0) && !skyline_blocks.is_empty() {
                         skyline_blocks[(h as usize) % skyline_blocks.len()]

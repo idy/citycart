@@ -587,7 +587,7 @@ for obj in list(bpy.data.objects):
     if obj.type == "MESH" and obj.name not in ("Basket_Props",):
         mod = obj.modifiers.new("Decimate", "DECIMATE")
         mod.decimate_type = "COLLAPSE"
-        mod.ratio = 0.55 if obj.name.startswith("Wheel_") else 0.58
+        mod.ratio = 0.36 if obj.name.startswith("Wheel_") else 0.38
         mod.use_collapse_triangulate = True
         mod.delimit = {"MATERIAL", "UV"}
         bpy.context.view_layer.objects.active = obj

@@ -199,6 +199,29 @@ impl M4 {
         .norm()
     }
 
+    pub fn perspective(fovy_deg: f32, aspect: f32, near: f32, far: f32) -> M4 {
+        let f = 1.0 / (fovy_deg.to_radians() * 0.5).tan();
+        let nf = 1.0 / (near - far);
+        M4([
+            f / aspect.max(0.1), 0.0, 0.0, 0.0,
+            0.0, f, 0.0, 0.0,
+            0.0, 0.0, (far + near) * nf, -1.0,
+            0.0, 0.0, 2.0 * far * near * nf, 0.0,
+        ])
+    }
+
+    pub fn look_at(eye: V3, target: V3, up: V3) -> M4 {
+        let z = (eye - target).norm();
+        let x = up.cross(z).norm();
+        let y = z.cross(x);
+        M4([
+            x.x, y.x, z.x, 0.0,
+            x.y, y.y, z.y, 0.0,
+            x.z, y.z, z.z, 0.0,
+            -x.dot(eye), -y.dot(eye), -z.dot(eye), 1.0,
+        ])
+    }
+
     /// Convert column-major M4 to raylib's row-major Matrix struct.
     pub fn to_rl(self) -> Matrix {
         let m = self.0;

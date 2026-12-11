@@ -8,9 +8,9 @@ is_lab = false
 default_laps = 2
 f1_laps = 4
 road_width = 15.6
-sky_top = "#1D4E9E"
-sky_horizon = "#F2A56B"
-fog_color = "#7EA5CE"
+sky_top = "#1677D2"
+sky_horizon = "#BAE6FD"
+fog_color = "#BFE5FA"
 gold_ms = 40000
 silver_ms = 47000
 bronze_ms = 58000
@@ -39,6 +39,24 @@ drs_zones = [[0.01, 0.14], [0.46, 0.58]]
 pit_lane = [0.89, 0.99, -10.2]
 checkpoints = [0.15, 0.30, 0.45, 0.62, 0.78, 0.92]
 boost_pads = [[0.09, 0.0], [0.36, -2.5], [0.68, 2.0], [0.85, 0.0]]
+
+[[landmarks]]
+block = "tower_pearl"
+pos = [32.0, 0.0, 268.0]
+yaw_deg = 15.0
+scale = 1.65
+
+[[landmarks]]
+block = "tower_glass_a"
+pos = [-22.0, 0.0, 255.0]
+yaw_deg = 22.0
+scale = 1.35
+
+[[landmarks]]
+block = "tower_glass_a"
+pos = [78.0, 0.0, 232.0]
+yaw_deg = -14.0
+scale = 1.25
 
 [[landmarks]]
 block = "tower_pearl"

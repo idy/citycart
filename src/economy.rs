@@ -379,7 +379,7 @@ impl SaveData {
             lab_drills_cleared: BTreeSet::new(),
             garage: vec![k0],
             records: BTreeMap::new(),
-            novice_boost_assist: false,
+            novice_boost_assist: true,
             tour_wins: 0,
             save_dir: Self::resolve_dir(),
             last_write_failed: false,

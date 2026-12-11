@@ -237,6 +237,7 @@ pub struct Racer {
     pub visual_yaw: f32,   // heading + slip angle
     pub speed: f32,        // signed forward speed along heading
     pub wheel_spin: f32,
+    pub steer_smooth: f32,
     pub steer_visual: f32,
     pub roll: f32,
     pub seg_hint: usize,
@@ -324,6 +325,7 @@ impl Racer {
             visual_yaw: heading,
             speed: 0.0,
             wheel_spin: 0.0,
+            steer_smooth: 0.0,
             steer_visual: 0.0,
             roll: 0.0,
             seg_hint: 0,
@@ -1049,25 +1051,29 @@ impl RaceSession {
             }
         }
 
-        // 6. Steering & Slip Angle dynamics (OpenGL +Y up, +Z fwd: right turn decreases heading)
-        let base_turn = 1.95 * self.racers[idx].vehicle_def.physics.drift_grip.clamp(0.75, 1.15);
-        let speed_factor = (self.racers[idx].speed / 12.0).clamp(0.0, 1.0);
+        // 6. Smooth, responsive PopKart Steering & Slip Angle dynamics
+        // Ramp steering smoothly so D-pad/keyboard taps make crisp micro-corrections instead of violent snaps!
+        let steer_rate = if steer_f.abs() > 0.1 { 9.5 } else { 14.0 };
+        self.racers[idx].steer_smooth += (steer_f - self.racers[idx].steer_smooth) * (SIM_DT * steer_rate).min(1.0);
+        let sm_steer = self.racers[idx].steer_smooth;
+        let base_turn = 1.62 * self.racers[idx].vehicle_def.physics.drift_grip.clamp(0.75, 1.15);
+        let speed_factor = (self.racers[idx].speed / 11.0).clamp(0.0, 1.0);
         if self.racers[idx].drifting {
             let dir = self.racers[idx].drift_dir; // +1 right, -1 left
-            let mod_steer = if steer_f.signum() == dir { 1.25 } else { 0.72 };
-            let drag_wide = if self.racers[idx].nitro_active_t > 0.0 { 0.82 } else { 1.0 };
-            let yaw_rate = -dir * base_turn * 1.12 * mod_steer * drag_wide * speed_factor;
+            let mod_steer = if steer_f.signum() == dir { 1.24 } else { 0.72 };
+            let drag_wide = if self.racers[idx].nitro_active_t > 0.0 { 0.84 } else { 1.0 };
+            let yaw_rate = -dir * base_turn * 1.16 * mod_steer * drag_wide * speed_factor;
             self.racers[idx].heading = wrap_angle(self.racers[idx].heading + yaw_rate * SIM_DT);
-            let target_slip = -dir * (0.42 + if steer_f.signum() == dir { 0.14 } else { -0.06 });
+            let target_slip = -dir * (0.44 + if steer_f.signum() == dir { 0.14 } else { -0.06 });
             self.racers[idx].slip_angle += (target_slip - self.racers[idx].slip_angle) * (SIM_DT * 10.0);
         } else {
-            let yaw_rate = -steer_f * base_turn * 0.92 * speed_factor;
+            let yaw_rate = -sm_steer * base_turn * 0.94 * speed_factor;
             self.racers[idx].heading = wrap_angle(self.racers[idx].heading + yaw_rate * SIM_DT);
             self.racers[idx].slip_angle += (0.0 - self.racers[idx].slip_angle) * (SIM_DT * 14.0);
         }
         self.racers[idx].visual_yaw = wrap_angle(self.racers[idx].heading + self.racers[idx].slip_angle);
-        self.racers[idx].steer_visual += (-steer_f * 0.45 - self.racers[idx].steer_visual) * (SIM_DT * 14.0);
-        let target_roll = -(steer_f * 0.07 - self.racers[idx].slip_angle * 0.16);
+        self.racers[idx].steer_visual += (-sm_steer * 0.45 - self.racers[idx].steer_visual) * (SIM_DT * 14.0);
+        let target_roll = -(sm_steer * 0.07 - self.racers[idx].slip_angle * 0.16);
         self.racers[idx].roll += (target_roll - self.racers[idx].roll) * (SIM_DT * 10.0);
 
         // 7. Longitudinal acceleration & top speed envelope
@@ -1602,7 +1608,8 @@ mod tests {
     #[test]
     fn popkart_drift_mini_double_cut_and_drag_states_work() {
         let reg = Registry::load().unwrap();
-        let save = SaveData::fresh(&reg);
+        let mut save = SaveData::fresh(&reg);
+        save.novice_boost_assist = false; // test manual tap mini-boost & double-boost timing explicitly
         let mut sim = RaceSession::new(&reg, &save, RaceMode::DriftLab, "drift_lab", None, None);
 
         // Accelerate to drift speed
