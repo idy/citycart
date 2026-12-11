@@ -41,8 +41,8 @@ actions = { zh-CN = "转向（左摇杆同样可以），菜单中移动选择" 
 
 [[controls]]
 button = "a"
-action = "Accelerate (release and tap again for mini/double boost) or confirm"
-actions = { zh-CN = "油门（松开再点触发小喷/双喷），菜单中确认" }
+action = "Gas; release and tap again to boost; confirm"
+actions = { zh-CN = "油门，松开再点触发小喷/双喷；确认" }
 
 [[controls]]
 button = "r"
@@ -71,8 +71,8 @@ actions = { zh-CN = "刹车与倒车" }
 
 [[controls]]
 button = "select"
-action = "Tap to put the kart back on the line, hold to restart; switch language in the lobby"
-actions = { zh-CN = "短按回到赛道中线，长按重开；大厅中切换中英文" }
+action = "Tap: back on the line; hold: restart; lobby: language"
+actions = { zh-CN = "短按回中线，长按重开，大厅中切换语言" }
 
 [[controls]]
 button = "start"
