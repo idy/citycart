@@ -1,10 +1,10 @@
 id = "io.github.idy.citycart"
 name = "CityCart"
-version = "0.2.0"
+version = "0.3.0"
 kind = "app"
 category = "game"
 subcategories = ["racing", "arcade"]
-description = "PopKart-style 3D street drift kart racer: master 120 Hz double-boost & cut-drift, upgrade meme karts, manage sudden clunker wear & scrap-for-coins, and battle across 6 modes including City F1 GP & World Tour."
+description = "PopKart-style 3D street drift kart racer: master 120 Hz double-boost & cut-drift, upgrade meme karts, manage sudden clunker wear & scrap-for-coins, and race 3 AI rivals across 7 modes including City F1 GP & World Tour."
 color = "#E53E29"
 license = "MIT"
 runtime = 1
@@ -25,7 +25,7 @@ screenshots = [
 zh-CN = "城市卡丁车"
 
 [descriptions]
-zh-CN = "跑跑卡丁车手感 3D 城市街机漂移竞速：120 Hz 双喷/断位/拖漂微操、名梗精模车库改装与阶跃报废拆解经济，涵盖练习场、计时赛、卡点赛、末位淘汰、F1 城市进站大奖赛与巡回杯六大赛制及五级驾照。"
+zh-CN = "跑跑卡丁车手感 3D 城市街机漂移竞速：120 Hz 双喷/断位/拖漂微操、名梗精模车库改装与阶跃报废拆解经济，和 3 名 AI 对手同场，涵盖街头竞速、练习场、计时赛、卡点赛、末位淘汰、F1 城市进站大奖赛与巡回杯七种赛制及五级驾照。"
 
 [links]
 website = "https://github.com/idy/citycart"

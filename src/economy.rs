@@ -127,6 +127,8 @@ impl SpeedClass {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RaceMode {
+    /// Quick Race: 4 karts, 3 laps, the player starts at the back.
+    StreetRace,
     DriftLab,
     TimeAttack,
     CheckpointRush,
@@ -136,7 +138,8 @@ pub enum RaceMode {
 }
 
 impl RaceMode {
-    pub const ALL: [RaceMode; 6] = [
+    pub const ALL: [RaceMode; 7] = [
+        RaceMode::StreetRace,
         RaceMode::DriftLab,
         RaceMode::TimeAttack,
         RaceMode::CheckpointRush,
@@ -147,6 +150,8 @@ impl RaceMode {
 
     pub fn name(self, zh: bool) -> &'static str {
         match (self, zh) {
+            (RaceMode::StreetRace, true) => "街头竞速",
+            (RaceMode::StreetRace, false) => "Street Race",
             (RaceMode::DriftLab, true) => "漂移练习场",
             (RaceMode::DriftLab, false) => "Drift Lab",
             (RaceMode::TimeAttack, true) => "计时赛 (幽灵车)",
@@ -359,10 +364,17 @@ pub struct SaveData {
     pub records: BTreeMap<String, TrackRecord>,
     pub novice_boost_assist: bool,
     pub tour_wins: u32,
+    /// Background music on/off (pause menu).
+    #[serde(default = "music_on_default")]
+    pub music_on: bool,
     #[serde(skip)]
     pub save_dir: PathBuf,
     #[serde(skip)]
     pub last_write_failed: bool,
+}
+
+fn music_on_default() -> bool {
+    true
 }
 
 impl SaveData {
@@ -384,6 +396,7 @@ impl SaveData {
             records: BTreeMap::new(),
             novice_boost_assist: true,
             tour_wins: 0,
+            music_on: true,
             save_dir: Self::resolve_dir(),
             last_write_failed: false,
         }

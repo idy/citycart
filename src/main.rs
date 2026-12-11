@@ -143,10 +143,10 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
             let _ = app.save.buy_vehicle(&tofu);
             app.save.active_kart_mut().upgrades.engine = 3;
             app.save.active_kart_mut().upgrades.ecu = 3;
-            app.start_race(RaceMode::Knockout, "shanghai_bund", None, None);
+            app.start_race(RaceMode::StreetRace, "shanghai_bund", None, None);
             if let Some(sim) = &mut app.sim {
                 sim.countdown_t = 0.0;
-                for _ in 0..860 {
+                for _ in 0..300 {
                     let inp = sim.autopilot_input(0);
                     sim.step(inp, &app.reg);
                 }
@@ -197,7 +197,7 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
         }
         "modes" => {
             app.screen = Screen::Modes;
-            app.mode_sel = 2;
+            app.mode_sel = 0;
         }
         "pause" | "result" | "stamp" => {
             if scene == "stamp" {
@@ -403,7 +403,13 @@ fn main() {
 
     let mut frames_left = capture.as_ref().map(|_| setup_capture_scene(&mut app, &scene));
     if profile_frames.is_some() {
-        app.start_race(RaceMode::Knockout, "shanghai_bund", None, None);
+        // CITYCART_PROFILE_MODE=knockout profiles the v0.2 benchmark race.
+        let mode = if std::env::var("CITYCART_PROFILE_MODE").is_ok_and(|v| v == "knockout") {
+            RaceMode::Knockout
+        } else {
+            RaceMode::StreetRace
+        };
+        app.start_race(mode, "shanghai_bund", None, None);
         if let Some(sim) = &mut app.sim {
             sim.countdown_t = 0.0;
         }
