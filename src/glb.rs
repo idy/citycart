@@ -145,6 +145,8 @@ pub struct WheelAsset {
 pub struct VehicleModel {
     pub paint_mesh: Option<GpuMesh>,
     pub trim_mesh: Option<GpuMesh>,
+    /// Handheld AI LOD: trim + wheels merged into 1 single draw call!
+    pub ai_merged_trim: Option<GpuMesh>,
     pub decals: Vec<TexturedPart>,
     pub wheels: Vec<WheelAsset>,
     pub sockets: HashMap<String, V3>,
@@ -233,13 +235,30 @@ fn load_embedded_image_texture(img: &gltf::Image, bin: &[u8]) -> Option<OwnedTex
 }
 
 pub fn load_texture_file(path: &Path) -> Option<OwnedTexture> {
+    load_texture_opts(path, false)
+}
+
+pub fn load_texture_repeat(path: &Path) -> Option<OwnedTexture> {
+    load_texture_opts(path, true)
+}
+
+fn load_texture_opts(path: &Path, repeat: bool) -> Option<OwnedTexture> {
     let c = CString::new(path.to_string_lossy().as_ref()).ok()?;
     unsafe {
-        let tex = ffi::LoadTexture(c.as_ptr());
+        let mut tex = ffi::LoadTexture(c.as_ptr());
         if tex.id == 0 {
             return None;
         }
-        ffi::SetTextureFilter(tex, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32);
+        ffi::GenTextureMipmaps(&mut tex);
+        ffi::SetTextureFilter(tex, ffi::TextureFilter::TEXTURE_FILTER_TRILINEAR as i32);
+        ffi::SetTextureWrap(
+            tex,
+            if repeat {
+                ffi::TextureWrap::TEXTURE_WRAP_REPEAT as i32
+            } else {
+                ffi::TextureWrap::TEXTURE_WRAP_CLAMP as i32
+            },
+        );
         Some(OwnedTexture { tex })
     }
 }
@@ -346,8 +365,17 @@ pub fn load_vehicle_glb(path: &Path) -> Result<VehicleModel, String> {
         }
     }
 
+    let mut ai_trim_cpu = trim_cpu.clone();
+    let mut wheels = Vec::new();
+    for (name, (pivot, cpu)) in wheels_cpu {
+        ai_trim_cpu.append_transformed(&cpu, M4::translate(pivot), None);
+        if let Some(mesh) = cpu.upload() {
+            wheels.push(WheelAsset { pivot, mesh, is_front: name == "Wheel_FL" || name == "Wheel_FR" });
+        }
+    }
     let paint_mesh = paint_cpu.upload();
     let trim_mesh = trim_cpu.upload();
+    let ai_merged_trim = ai_trim_cpu.upload();
     let mut decals = Vec::new();
     let images: Vec<gltf::Image> = doc.images().collect();
     for (img_idx, cpu) in decal_buckets {
@@ -358,19 +386,12 @@ pub fn load_vehicle_glb(path: &Path) -> Result<VehicleModel, String> {
         }
     }
 
-    let mut wheels = Vec::new();
-    for (name, (pivot, cpu)) in wheels_cpu {
-        if let Some(mesh) = cpu.upload() {
-            wheels.push(WheelAsset { pivot, mesh, is_front: name == "Wheel_FL" || name == "Wheel_FR" });
-        }
-    }
-
     let total_tris = paint_mesh.as_ref().map_or(0, |m| m.tris)
         + trim_mesh.as_ref().map_or(0, |m| m.tris)
         + decals.iter().map(|d| d.mesh.tris).sum::<usize>()
         + wheels.iter().map(|w| w.mesh.tris).sum::<usize>();
 
-    Ok(VehicleModel { paint_mesh, trim_mesh, decals, wheels, sockets, total_tris })
+    Ok(VehicleModel { paint_mesh, trim_mesh, ai_merged_trim, decals, wheels, sockets, total_tris })
 }
 
 /// Loads any `.glb` (driver, part, or building block) into a single merged `CpuMesh`.

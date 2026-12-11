@@ -514,7 +514,7 @@ for obj in list(bpy.data.objects):
     if obj.type == "MESH" and obj.name not in ("Body_Panda_Upper",):
         mod = obj.modifiers.new("Decimate", "DECIMATE")
         mod.decimate_type = "COLLAPSE"
-        mod.ratio = 0.55
+        mod.ratio = 0.36
         mod.use_collapse_triangulate = True
         mod.delimit = {"MATERIAL", "UV"}
         bpy.context.view_layer.objects.active = obj
