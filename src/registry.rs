@@ -267,4 +267,26 @@ mod tests {
         assert!(reg.tracks.iter().any(|t| t.id == "shanghai_bund"));
         assert!(reg.tracks.iter().any(|t| t.id == "drift_lab"));
     }
+
+    /// The Gizlet Store rejects an index whose control descriptions are
+    /// empty or longer than 60 characters (`controls[n].action`).
+    #[test]
+    fn store_manifest_controls_fit_store_limits() {
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("gizlet.toml")).unwrap();
+        let manifest: toml::Value = toml::from_str(&text).unwrap();
+        let controls = manifest["controls"].as_array().expect("[[controls]]");
+        assert!(!controls.is_empty());
+        for (i, c) in controls.iter().enumerate() {
+            let mut texts = vec![("action".to_string(), c["action"].as_str().unwrap_or("").to_string())];
+            if let Some(t) = c.get("actions").and_then(|a| a.as_table()) {
+                for (lang, v) in t {
+                    texts.push((format!("actions.{lang}"), v.as_str().unwrap_or("").to_string()));
+                }
+            }
+            for (field, v) in texts {
+                let n = v.chars().count();
+                assert!(n > 0 && n <= 60, "controls[{i}].{field} is {n} characters: {v}");
+            }
+        }
+    }
 }
