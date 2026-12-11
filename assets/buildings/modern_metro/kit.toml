@@ -25,6 +25,13 @@ weight = 3
 footprint = [10.0, 10.0]
 
 [[blocks]]
+id = "tower_glass_b"
+role = "skyline"
+glb = "tower_glass_b.glb"
+weight = 2
+footprint = [11.0, 11.0]
+
+[[blocks]]
 id = "tower_pearl"
 role = "landmark"
 glb = "tower_pearl.glb"

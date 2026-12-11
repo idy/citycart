@@ -1,5 +1,7 @@
 //! Gizlet handheld/web/desktop controls via `gizlet-device-input v2.0.0`,
-//! with PopKart keyboard shortcuts (`Shift` drift, `Ctrl`/`Space` nitro, `R` reset)
+//! with PopKart keyboard shortcuts (`Shift` drift, `Ctrl` nitro, `R` reset).
+//! Handheld racing layout (TBD §01): A/R2 gas, R1/B drift, L1/X nitro, Y/L2
+//! brake, Select tap = reset onto the line, Select hold = restart.
 //! and Gizlet OS `/dev/input` mtime gating to prevent 2-second scan hitches.
 
 use crate::sim::RaceInput;
@@ -30,6 +32,8 @@ pub enum Button {
 const BUTTONS: usize = device::BUTTONS;
 const DIRS: [Button; 4] = [Button::Up, Button::Down, Button::Left, Button::Right];
 const STEER: f32 = 0.55;
+/// Holding Select this long restarts the race instead of resetting the kart.
+const SELECT_LONG: f32 = 0.7;
 
 fn repeat(held: f32, down: bool, dt: f32) -> (f32, bool) {
     const FIRST: f32 = 0.36;
@@ -52,6 +56,9 @@ pub struct Controls {
     repeat: [bool; 4],
     stick: (f32, f32),
     swap_ab: bool,
+    select_held: f32,
+    select_tap: bool,
+    select_long: bool,
     #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
     evdev_mtime: Option<std::time::SystemTime>,
     #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
@@ -76,6 +83,9 @@ impl Controls {
             repeat: [false; 4],
             stick: (0.0, 0.0),
             swap_ab,
+            select_held: 0.0,
+            select_tap: false,
+            select_long: false,
             #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
             evdev_mtime: None,
             #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
@@ -132,6 +142,17 @@ impl Controls {
         for (i, d) in DIRS.iter().enumerate() {
             (self.held[i], self.repeat[i]) = repeat(self.held[i], self.cur[*d as usize], dt);
         }
+        let sel = Button::Select as usize;
+        let was = self.select_held;
+        self.select_tap = false;
+        self.select_long = false;
+        if self.cur[sel] {
+            self.select_held += dt;
+            self.select_long = was < SELECT_LONG && self.select_held >= SELECT_LONG;
+        } else {
+            self.select_tap = (was > 0.0 && was < SELECT_LONG) || (self.taps[sel] && was == 0.0);
+            self.select_held = 0.0;
+        }
     }
 
     pub fn down(&self, b: Button) -> bool {
@@ -146,6 +167,16 @@ impl Controls {
         self.pressed(b) || DIRS.iter().position(|d| *d == b).is_some_and(|i| self.repeat[i])
     }
 
+    /// Select released before the long-press time (reset onto the line).
+    pub fn select_tap(&self) -> bool {
+        self.select_tap
+    }
+
+    /// Select held past the long-press time, once per hold (restart).
+    pub fn select_long(&self) -> bool {
+        self.select_long
+    }
+
     pub fn label(&self, b: Button) -> &'static str {
         match (b, self.swap_ab) {
             (Button::A, false) | (Button::B, true) => "A",
@@ -154,6 +185,8 @@ impl Controls {
             (Button::Y, _) => "Y",
             (Button::L1, _) => "L1",
             (Button::R1, _) => "R1",
+            (Button::L2, _) => "L2",
+            (Button::R2, _) => "R2",
             (Button::Start, _) => "Start",
             (Button::Select, _) => "Select",
             _ => "",
@@ -183,11 +216,20 @@ impl Controls {
             (false, false, false, false)
         };
         let throttle = self.down(Button::A) || self.raw_dpad[0] || self.down(Button::R2);
-        let brake = self.raw_dpad[1] || self.down(Button::L2);
-        let drift = self.down(Button::B) || self.down(Button::L1) || kb_shift;
-        let nitro = self.down(Button::X) || self.down(Button::R1) || kb_ctrl;
-        let reset = self.pressed(Button::Y) || kb_r;
-        let drs = self.down(Button::R1) || self.down(Button::X) || kb_e;
-        RaceInput { steer, throttle, brake, drift, nitro, reset, drs }
+        let brake = self.raw_dpad[1] || self.down(Button::L2) || self.down(Button::Y);
+        let drift = self.down(Button::R1) || self.down(Button::B) || kb_shift;
+        let nitro = self.down(Button::L1) || self.down(Button::X) || kb_ctrl;
+        let reset = self.select_tap || kb_r;
+        // DRS opens automatically in the sim; the bit stays for ghost tapes.
+        let drs = kb_e;
+        RaceInput {
+            steer,
+            throttle,
+            brake,
+            drift,
+            nitro,
+            reset,
+            drs,
+        }
     }
 }

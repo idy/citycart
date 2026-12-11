@@ -1,19 +1,23 @@
-//! Application state machine and all 640×480 logical UI screens:
-//! Title Hub, Mode & Track Selector, 3D Garage & Tuning Workshop,
-//! 5-Tier License Hall, In-Race PopKart/F1 HUD, Pause Overlay, and Result Screen.
+//! Application state machine and the 640×480 logical screens: Lobby (`Title`),
+//! Modes, Garage, License Hall, Race HUD with pause, and Results.
+//!
+//! All text is rayui's (`ui::text*`). The game feel comes from the layout and
+//! shapes around it: slanted plates with ink outlines and hard shadows, tile
+//! grids, key caps, focus bounce, the checkered screen wipe and UI sounds.
 
-use crate::audio::AudioBank;
+use crate::audio::{AudioBank, Ui};
 use crate::economy::{
-    LicenseTier, RaceMode, SaveData, UpgradeSlot, FLAME_COST, FLAME_PALETTE, PAINT_COST,
-    PAINT_PALETTE, UPGRADE_COSTS,
+    LicenseTier, RaceMode, SaveData, UpgradeSlot, FLAME_COST, FLAME_PALETTE, PAINT_COST, PAINT_PALETTE, UPGRADE_COSTS,
 };
 use crate::input::{Button, Controls};
-use crate::m3::{parse_hex_color, rgb, rgba};
+use crate::m3::{parse_hex_color, rgb, rgba, V3};
 use crate::registry::Registry;
-use crate::render3d::Renderer3D;
-use crate::sim::{format_time_ms, F1Phase, RaceSession, TourState, LICENSE_EXAMS, SIM_DT};
-use crate::ui::{self, pal, Align};
-use raylib_sys::{self as ffi, Color};
+use crate::render3d::{Renderer3D, ShowCam};
+use crate::sim::{format_time_ms, AiStyle, F1Phase, RaceSession, Technique, TourState, LICENSE_EXAMS, SIM_DT};
+use crate::track::TrackGeom;
+use crate::ui::{self, pal, Align, Icon, Plate};
+use raylib_sys::{self as ffi, Color, Vector2};
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -38,6 +42,30 @@ impl Screen {
     }
 }
 
+/// Where the screen wipe leads once it covers the screen.
+#[derive(Clone)]
+pub enum Pending {
+    Screen(Screen),
+    Race {
+        mode: RaceMode,
+        track: String,
+        exam: Option<&'static str>,
+        tour: Option<TourState>,
+    },
+}
+
+/// One centre-screen race message; they are shown one at a time.
+#[derive(Clone)]
+pub struct HudMsg {
+    pub text: String,
+    pub color: Color,
+    pub big: bool,
+}
+
+const WIPE_S: f32 = 0.56;
+const STAMP_T: f32 = 0.95;
+const LOBBY_TILES: usize = 5;
+
 pub struct App {
     pub reg: Registry,
     pub save: SaveData,
@@ -45,6 +73,10 @@ pub struct App {
     pub r3d: Renderer3D,
     pub screen: Screen,
     pub time_s: f32,
+    /// Seconds since the current screen appeared (drives entrance animations).
+    pub screen_t: f32,
+    /// Seconds since the focus last moved (drives the focus bounce).
+    pub focus_t: f32,
     pub orbit_yaw: f32,
     pub sim_accum: f32,
     pub autopilot: bool,
@@ -53,19 +85,114 @@ pub struct App {
     pub title_sel: usize,
     pub mode_sel: usize,
     pub track_sel: usize,
-    pub garage_tab: usize, // 0=Fleet/Shop, 1=Upgrades, 2=Paint/Flame
+    pub garage_tab: usize, // 0=Upgrades, 1=Paint/Flame, 2=Dealer/Scrap
     pub garage_row: usize,
+    pub garage_col: usize,
     pub license_sel: usize,
     pub pause_sel: Option<usize>,
     pub result_sel: usize,
     pub toast: Option<(String, f32)>,
 
+    /// Wipe progress 0..1, or below 0 when no wipe runs.
+    pub wipe_t: f32,
+    pub pending: Option<Pending>,
+
+    // Race message queue
+    pub hud_queue: VecDeque<HudMsg>,
+    pub hud_cur: Option<(HudMsg, f32)>,
+    seen_tech: Option<(Technique, f32)>,
+    seen_banner: String,
+    seen_countdown: bool,
+
+    /// Each track's outline in -1..1, for the mode screen's track card.
+    track_previews: Vec<Vec<(f32, f32)>>,
+
     // Active race
     pub sim: Option<RaceSession>,
 }
 
+fn outline_points(g: &TrackGeom) -> Vec<(f32, f32)> {
+    let pts: Vec<(f32, f32)> = g.segs.iter().step_by(3).map(|s| (s.pos.x, s.pos.z)).collect();
+    let (mut x0, mut x1, mut z0, mut z1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for &(x, z) in &pts {
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        z0 = z0.min(z);
+        z1 = z1.max(z);
+    }
+    let half = ((x1 - x0).max(z1 - z0) * 0.5).max(1.0);
+    let (cx, cz) = ((x0 + x1) * 0.5, (z0 + z1) * 0.5);
+    pts.iter().map(|&(x, z)| ((x - cx) / half, (z - cz) / half)).collect()
+}
+
+fn fmt_coins(n: u32) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn mode_icon(m: RaceMode) -> Icon {
+    match m {
+        RaceMode::DriftLab => Icon::Cone,
+        RaceMode::TimeAttack => Icon::Timer,
+        RaceMode::CheckpointRush => Icon::Gate,
+        RaceMode::Knockout => Icon::Knockout,
+        RaceMode::CityF1GP => Icon::F1,
+        RaceMode::Tournament => Icon::Globe,
+    }
+}
+
+fn mode_color(m: RaceMode) -> Color {
+    match m {
+        RaceMode::DriftLab => rgb(0x8B5CF6),
+        RaceMode::TimeAttack => rgb(0x1E8FF0),
+        RaceMode::CheckpointRush => rgb(0x16A866),
+        RaceMode::Knockout => rgb(0xF0602B),
+        RaceMode::CityF1GP => rgb(0xE8362D),
+        RaceMode::Tournament => rgb(0xE0A100),
+    }
+}
+
+fn slot_icon(s: UpgradeSlot) -> Icon {
+    match s {
+        UpgradeSlot::Engine => Icon::Engine,
+        UpgradeSlot::Wheels => Icon::Wheel,
+        UpgradeSlot::Nitro => Icon::Bottle,
+        UpgradeSlot::Ecu => Icon::Chip,
+    }
+}
+
+const MODE_DESC_ZH: [&str; 6] = [
+    "自由练漂移，实时遥测，不耗车辆寿命",
+    "3 圈刷圈速，和自己的 PB 幽灵车同场",
+    "倒计时冲过霓虹卡点门续命，冲 S 级",
+    "4 车同场，每圈末位淘汰",
+    "排位 + 4 圈正赛 + 进站换胎 + 双 DRS",
+    "卡点 → 淘汰 → F1 三站积分夺杯",
+];
+const MODE_DESC_EN: [&str; 6] = [
+    "Free practice with live telemetry, no mileage cost",
+    "3-lap sprint against your own PB ghost",
+    "Beat the clock through neon gates, chase S rank",
+    "4 karts, last place out every lap",
+    "Qualifying + 4-lap GP + pit stop + dual DRS",
+    "Hot Gate → Knockout → F1 GP points cup",
+];
+
 impl App {
     pub fn new(reg: Registry, save: SaveData, audio: AudioBank, r3d: Renderer3D) -> Self {
+        let track_previews = reg
+            .tracks
+            .iter()
+            .map(|d| outline_points(&TrackGeom::build(d, reg.kit(&d.kit))))
+            .collect();
+        let track_sel = reg.tracks.iter().position(|t| t.id == "shanghai_bund").unwrap_or(0);
         Self {
             reg,
             save,
@@ -73,18 +200,29 @@ impl App {
             r3d,
             screen: Screen::Title,
             time_s: 0.0,
+            screen_t: 0.0,
+            focus_t: 1.0,
             orbit_yaw: 0.55,
             sim_accum: 0.0,
             autopilot: false,
             title_sel: 0,
-            mode_sel: 1, // Default TimeAttack or Shanghai street race
-            track_sel: 0, // Shanghai Bund first
+            mode_sel: 1,
+            track_sel,
             garage_tab: 0,
             garage_row: 0,
+            garage_col: 0,
             license_sel: 0,
             pause_sel: None,
             result_sel: 0,
             toast: None,
+            wipe_t: -1.0,
+            pending: None,
+            hud_queue: VecDeque::new(),
+            hud_cur: None,
+            seen_tech: None,
+            seen_banner: String::new(),
+            seen_countdown: false,
+            track_previews,
             sim: None,
         }
     }
@@ -97,27 +235,134 @@ impl App {
         self.toast = Some((msg.into(), 2.4));
     }
 
-    pub fn start_race(&mut self, mode: RaceMode, track_id: &str, exam_id: Option<&'static str>, tour: Option<TourState>) {
+    pub fn set_screen(&mut self, s: Screen) {
+        self.screen = s;
+        self.screen_t = 0.0;
+        self.focus_t = 1.0;
+    }
+
+    pub fn start_race(
+        &mut self,
+        mode: RaceMode,
+        track_id: &str,
+        exam_id: Option<&'static str>,
+        tour: Option<TourState>,
+    ) {
         let sim = RaceSession::new(&self.reg, &self.save, mode, track_id, exam_id, tour);
         self.r3d.cam_initialized = false;
         self.r3d.clear_skids();
         self.sim = Some(sim);
         self.sim_accum = 0.0;
         self.pause_sel = None;
-        self.screen = Screen::Race;
+        self.hud_queue.clear();
+        self.hud_cur = None;
+        self.seen_tech = None;
+        self.seen_banner.clear();
+        self.seen_countdown = false;
+        self.set_screen(Screen::Race);
+    }
+
+    /// Starts the checkered wipe; `p` takes effect while the wipe covers the screen.
+    fn go(&mut self, p: Pending) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.audio.ui(Ui::Whoosh);
+        self.pending = Some(p);
+        self.wipe_t = 0.0;
+    }
+
+    fn go_screen(&mut self, s: Screen) {
+        self.go(Pending::Screen(s));
+    }
+
+    fn go_race(&mut self, mode: RaceMode, track: &str, exam: Option<&'static str>, tour: Option<TourState>) {
+        self.go(Pending::Race {
+            mode,
+            track: track.to_string(),
+            exam,
+            tour,
+        });
+    }
+
+    fn apply(&mut self, p: Pending) {
+        match p {
+            Pending::Screen(s) => {
+                if !matches!(s, Screen::Race | Screen::Result) {
+                    self.sim = None;
+                    self.pause_sel = None;
+                }
+                self.set_screen(s);
+            }
+            Pending::Race {
+                mode,
+                track,
+                exam,
+                tour,
+            } => self.start_race(mode, &track, exam, tour),
+        }
+    }
+
+    fn moved(&mut self) {
+        self.audio.ui(Ui::Move);
+        self.focus_t = 0.0;
+    }
+
+    /// Focus amount 0..1 for an item: 1 while focused, rising after a move.
+    fn focus(&self, on: bool) -> f32 {
+        if on {
+            ui::ease_out_cubic(self.focus_t / 0.16)
+        } else {
+            0.0
+        }
+    }
+
+    fn cycle_kart(&mut self, dir: i32) {
+        let n = self.save.garage.len();
+        if n < 2 {
+            return;
+        }
+        let cur = self
+            .save
+            .garage
+            .iter()
+            .position(|k| k.uid == self.save.active_uid)
+            .unwrap_or(0);
+        let next = (cur as i32 + dir).rem_euclid(n as i32) as usize;
+        self.save.active_uid = self.save.garage[next].uid;
+        self.save.persist();
+        self.moved();
     }
 
     pub fn update(&mut self, dt: f32, c: &Controls) {
         self.time_s += dt;
+        self.screen_t += dt;
+        self.focus_t += dt;
         if let Some((_, ref mut t)) = self.toast {
             *t -= dt;
             if *t <= 0.0 {
                 self.toast = None;
             }
         }
-        // Showroom idle turntable orbit
-        if matches!(self.screen, Screen::Title | Screen::Garage | Screen::Modes | Screen::License) {
+        if matches!(
+            self.screen,
+            Screen::Title | Screen::Garage | Screen::Modes | Screen::License
+        ) {
             self.orbit_yaw += dt * 0.42;
+        }
+        if self.wipe_t >= 0.0 {
+            self.wipe_t += dt / WIPE_S;
+            if self.wipe_t >= 0.5 {
+                if let Some(p) = self.pending.take() {
+                    self.apply(p);
+                }
+            }
+            if self.wipe_t >= 1.0 {
+                self.wipe_t = -1.0;
+            }
+        }
+        if self.pending.is_some() {
+            return;
         }
 
         match self.screen {
@@ -126,201 +371,293 @@ impl App {
             Screen::Garage => self.update_garage(c),
             Screen::License => self.update_license(c),
             Screen::Race => self.update_race(dt, c),
-            Screen::Result => self.update_result(c),
+            Screen::Result => self.update_result(dt, c),
         }
     }
 
     fn update_title(&mut self, c: &Controls) {
+        let sel = self.title_sel;
+        let mut ns = sel;
+        // Tile grid: 0 big on top; 1 2 / 3 4 below.
         if c.nav(Button::Up) {
-            self.title_sel = (self.title_sel + 3) % 4;
-            self.audio.play_click();
+            ns = match sel {
+                1 | 2 => 0,
+                3 => 1,
+                4 => 2,
+                x => x,
+            };
         }
         if c.nav(Button::Down) {
-            self.title_sel = (self.title_sel + 1) % 4;
-            self.audio.play_click();
+            ns = match sel {
+                0 => 1,
+                1 => 3,
+                2 => 4,
+                x => x,
+            };
+        }
+        if c.nav(Button::Left) {
+            ns = match sel {
+                2 => 1,
+                4 => 3,
+                x => x,
+            };
+        }
+        if c.nav(Button::Right) {
+            ns = match sel {
+                1 => 2,
+                3 => 4,
+                x => x,
+            };
+        }
+        if ns != sel && ns < LOBBY_TILES {
+            self.title_sel = ns;
+            self.moved();
+        }
+        if c.pressed(Button::L1) {
+            self.cycle_kart(-1);
+        }
+        if c.pressed(Button::R1) {
+            self.cycle_kart(1);
         }
         if c.pressed(Button::Select) {
             self.save.toggle_lang();
-            self.audio.play_click();
-            let msg = if self.zh() { "语言已切换为 简体中文" } else { "Language switched to English" };
+            self.audio.ui(Ui::Ok);
+            let msg = if self.zh() {
+                "语言已切换为 简体中文"
+            } else {
+                "Language switched to English"
+            };
             self.notify(msg);
         }
         if c.pressed(Button::A) || c.pressed(Button::Start) {
-            self.audio.play_click();
+            self.audio.ui(Ui::Ok);
             match self.title_sel {
                 0 => {
-                    // Instant Quick Street Race on Shanghai Bund!
                     let tid = self.reg.tracks[self.track_sel].id.clone();
-                    self.start_race(RaceMode::TimeAttack, &tid, None, None);
+                    self.go_race(RaceMode::TimeAttack, &tid, None, None);
                 }
-                1 => self.screen = Screen::Modes,
+                1 => self.go_screen(Screen::Modes),
                 2 => {
                     self.garage_tab = 0;
                     self.garage_row = 0;
-                    self.screen = Screen::Garage;
+                    self.go_screen(Screen::Garage);
                 }
-                _ => self.screen = Screen::License,
+                3 => self.go_screen(Screen::License),
+                _ => self.go_race(RaceMode::DriftLab, "drift_lab", None, None),
             }
         }
     }
 
     fn update_modes(&mut self, c: &Controls) {
+        let n = RaceMode::ALL.len();
         if c.nav(Button::Up) {
-            self.mode_sel = (self.mode_sel + RaceMode::ALL.len() - 1) % RaceMode::ALL.len();
-            self.audio.play_click();
+            self.mode_sel = (self.mode_sel + n - 1) % n;
+            self.moved();
         }
         if c.nav(Button::Down) {
-            self.mode_sel = (self.mode_sel + 1) % RaceMode::ALL.len();
-            self.audio.play_click();
+            self.mode_sel = (self.mode_sel + 1) % n;
+            self.moved();
         }
-        if c.nav(Button::Left) || c.nav(Button::Right) || c.pressed(Button::L1) || c.pressed(Button::R1) {
-            self.track_sel = (self.track_sel + 1) % self.reg.tracks.len();
-            self.audio.play_click();
+        let tracks = self.reg.tracks.len();
+        if c.nav(Button::Left) || c.pressed(Button::L1) {
+            self.track_sel = (self.track_sel + tracks - 1) % tracks;
+            self.moved();
+        }
+        if c.nav(Button::Right) || c.pressed(Button::R1) {
+            self.track_sel = (self.track_sel + 1) % tracks;
+            self.moved();
         }
         if c.pressed(Button::B) {
-            self.audio.play_click();
-            self.screen = Screen::Title;
+            self.audio.ui(Ui::Back);
+            self.go_screen(Screen::Title);
             return;
         }
         if c.pressed(Button::A) || c.pressed(Button::Start) {
-            self.audio.play_click();
+            self.audio.ui(Ui::Ok);
             let mode = RaceMode::ALL[self.mode_sel];
             let tid = if mode == RaceMode::DriftLab {
                 "drift_lab".to_string()
             } else {
                 self.reg.tracks[self.track_sel].id.clone()
             };
-            let tour = if mode == RaceMode::Tournament {
-                Some(TourState { round: 0, scores: [0; 4] })
-            } else {
-                None
-            };
-            self.start_race(mode, &tid, None, tour);
+            let tour = (mode == RaceMode::Tournament).then_some(TourState {
+                round: 0,
+                scores: [0; 4],
+            });
+            self.go_race(mode, &tid, None, tour);
+        }
+    }
+
+    fn garage_rows(&self) -> usize {
+        match self.garage_tab {
+            0 => 4,
+            1 => 2,
+            _ => self.reg.vehicles.len() + 1,
         }
     }
 
     fn update_garage(&mut self, c: &Controls) {
-        if c.down(Button::L1) {
-            self.orbit_yaw -= 0.04;
-        }
-        if c.down(Button::R1) {
-            self.orbit_yaw += 0.04;
-        }
-        if c.nav(Button::Left) {
+        if c.pressed(Button::L1) {
             self.garage_tab = (self.garage_tab + 2) % 3;
             self.garage_row = 0;
-            self.audio.play_click();
+            self.garage_col = 0;
+            self.moved();
         }
-        if c.nav(Button::Right) {
+        if c.pressed(Button::R1) {
             self.garage_tab = (self.garage_tab + 1) % 3;
             self.garage_row = 0;
-            self.audio.play_click();
+            self.garage_col = 0;
+            self.moved();
         }
-        let max_rows = match self.garage_tab {
-            0 => self.save.garage.len() + self.reg.vehicles.len() + 1, // Owned cars + Buy shop + Scrap active
-            1 => 4,                                                    // 4 upgrade slots
-            _ => PAINT_PALETTE.len() + FLAME_PALETTE.len(),            // Paints + Flames
-        };
+        let rows = self.garage_rows();
         if c.nav(Button::Up) {
-            self.garage_row = (self.garage_row + max_rows - 1) % max_rows;
-            self.audio.play_click();
+            self.garage_row = (self.garage_row + rows - 1) % rows;
+            self.garage_col = self.garage_col.min(self.swatch_count() - 1);
+            self.moved();
         }
         if c.nav(Button::Down) {
-            self.garage_row = (self.garage_row + 1) % max_rows;
-            self.audio.play_click();
+            self.garage_row = (self.garage_row + 1) % rows;
+            self.garage_col = self.garage_col.min(self.swatch_count() - 1);
+            self.moved();
+        }
+        if self.garage_tab == 1 {
+            let n = self.swatch_count();
+            if c.nav(Button::Left) {
+                self.garage_col = (self.garage_col + n - 1) % n;
+                self.moved();
+            }
+            if c.nav(Button::Right) {
+                self.garage_col = (self.garage_col + 1) % n;
+                self.moved();
+            }
+        } else {
+            if c.nav(Button::Left) {
+                self.cycle_kart(-1);
+            }
+            if c.nav(Button::Right) {
+                self.cycle_kart(1);
+            }
         }
         if c.pressed(Button::B) {
-            self.audio.play_click();
-            self.screen = Screen::Title;
+            self.audio.ui(Ui::Back);
+            self.go_screen(Screen::Title);
             return;
         }
-        if c.pressed(Button::A) {
-            let zh = self.zh();
-            match self.garage_tab {
-                0 => {
-                    let owned_n = self.save.garage.len();
-                    let shop_n = self.reg.vehicles.len();
-                    if self.garage_row < owned_n {
-                        self.save.active_uid = self.save.garage[self.garage_row].uid;
-                        self.save.persist();
-                        self.audio.play_click();
-                        self.notify(if zh { "已切换驾驶车辆" } else { "Switched active kart" });
-                    } else if self.garage_row < owned_n + shop_n {
-                        let def = self.reg.vehicles[self.garage_row - owned_n].clone();
-                        match self.save.buy_vehicle(&def) {
-                            Ok(_) => {
-                                self.audio.play(crate::sim::SfxEvent::CoinPickup);
-                                self.notify(if zh {
-                                    format!("成功购入 {}!", def.name_zh)
-                                } else {
-                                    format!("Purchased {}!", def.name)
-                                });
-                            }
-                            Err(_) => {
-                                self.notify(if zh { "金币不足！去跑比赛赚金币吧" } else { "Not enough coins!" });
-                            }
-                        }
-                    } else {
-                        match self.save.scrap_active(&self.reg) {
-                            Ok(val) => {
-                                self.audio.play(crate::sim::SfxEvent::CoinPickup);
-                                self.garage_row = 0;
-                                self.notify(if zh {
-                                    format!("报废回收获得 +{val} 金币!")
-                                } else {
-                                    format!("Scrapped for +{val} coins!")
-                                });
-                            }
-                            Err(_) => {
-                                self.notify(if zh {
-                                    "不可报废最后一台车（防卡死保护）"
-                                } else {
-                                    "Cannot scrap your last remaining vehicle!"
-                                });
-                            }
-                        }
+        if c.pressed(Button::Y) && self.garage_tab != 2 {
+            // Test drive the current kart in the Drift Lab.
+            self.audio.ui(Ui::Ok);
+            self.go_race(RaceMode::DriftLab, "drift_lab", None, None);
+            return;
+        }
+        if !c.pressed(Button::A) {
+            return;
+        }
+        let zh = self.zh();
+        match self.garage_tab {
+            0 => {
+                let slot = UpgradeSlot::ALL[self.garage_row.min(3)];
+                match self.save.upgrade_active(slot) {
+                    Ok(lv) => {
+                        self.audio.ui(Ui::Buy);
+                        self.notify(if zh {
+                            format!("{} 已升至 Lv.{lv}!", slot.label(true))
+                        } else {
+                            format!("{} upgraded to Lv.{lv}!", slot.label(false))
+                        });
+                    }
+                    Err("clunker_cannot_upgrade") => {
+                        self.audio.ui(Ui::Back);
+                        self.notify(if zh {
+                            "报废车不能再改装，可以收藏或拆解换币"
+                        } else {
+                            "Clunkers can't be upgraded: keep it or scrap it"
+                        });
+                    }
+                    Err("max_level") => {
+                        self.audio.ui(Ui::Back);
+                        self.notify(if zh { "已经满级 Lv.4" } else { "Already max Lv.4" });
+                    }
+                    Err(_) => {
+                        self.audio.ui(Ui::Back);
+                        self.notify(if zh { "金币不足！" } else { "Not enough coins!" });
                     }
                 }
-                1 => {
-                    let slot = UpgradeSlot::ALL[self.garage_row.min(3)];
-                    match self.save.upgrade_active(slot) {
-                        Ok(lv) => {
-                            self.audio.play(crate::sim::SfxEvent::PitComplete);
-                            self.notify(if zh {
-                                format!("{} 已升至 Lv.{lv}!", slot.label(true))
-                            } else {
-                                format!("{} upgraded to Lv.{lv}!", slot.label(false))
-                            });
-                        }
-                        Err("clunker_cannot_upgrade") => {
-                            self.notify(if zh {
-                                "报废车无法再改装！可保留收藏或报废换币"
-                            } else {
-                                "Clunkers cannot be upgraded — buy a fresh kart or scrap!"
-                            });
-                        }
-                        Err("max_level") => self.notify(if zh { "已达满级 Lv.4" } else { "Already Max Lv.4" }),
-                        Err(_) => self.notify(if zh { "金币不足！" } else { "Not enough coins!" }),
+            }
+            1 => {
+                let (res, ok_msg, need) = if self.garage_row == 0 {
+                    let hex = PAINT_PALETTE[self.garage_col.min(PAINT_PALETTE.len() - 1)];
+                    (
+                        self.save.set_paint(hex),
+                        if zh { "涂装已换上！" } else { "Paint applied!" },
+                        PAINT_COST,
+                    )
+                } else {
+                    let hex = FLAME_PALETTE[self.garage_col.min(FLAME_PALETTE.len() - 1)];
+                    (
+                        self.save.set_flame(hex),
+                        if zh {
+                            "尾焰已换上！"
+                        } else {
+                            "Nitro flame applied!"
+                        },
+                        FLAME_COST,
+                    )
+                };
+                match res {
+                    Ok(()) => {
+                        self.audio.ui(Ui::Buy);
+                        self.notify(ok_msg);
+                    }
+                    Err(_) => {
+                        self.audio.ui(Ui::Back);
+                        self.notify(if zh {
+                            format!("金币不足（需要 {need}）")
+                        } else {
+                            format!("Need {need} coins!")
+                        });
                     }
                 }
-                _ => {
-                    if self.garage_row < PAINT_PALETTE.len() {
-                        let hex = PAINT_PALETTE[self.garage_row];
-                        match self.save.set_paint(hex) {
-                            Ok(()) => {
-                                self.audio.play_click();
-                                self.notify(if zh { "涂装已应用!" } else { "Paint applied!" });
-                            }
-                            Err(_) => self.notify(if zh { "金币不足 (需 300 币)" } else { "Need 300 coins!" }),
+            }
+            _ => {
+                let shop_n = self.reg.vehicles.len();
+                if self.garage_row < shop_n {
+                    let def = self.reg.vehicles[self.garage_row].clone();
+                    match self.save.buy_vehicle(&def) {
+                        Ok(_) => {
+                            self.audio.ui(Ui::Buy);
+                            self.notify(if zh {
+                                format!("买下了 {}！", def.name_zh)
+                            } else {
+                                format!("Bought {}!", def.name)
+                            });
                         }
-                    } else {
-                        let hex = FLAME_PALETTE[self.garage_row - PAINT_PALETTE.len()];
-                        match self.save.set_flame(hex) {
-                            Ok(()) => {
-                                self.audio.play_click();
-                                self.notify(if zh { "氮气尾焰已应用!" } else { "Nitro flame applied!" });
-                            }
-                            Err(_) => self.notify(if zh { "金币不足 (需 500 币)" } else { "Need 500 coins!" }),
+                        Err(_) => {
+                            self.audio.ui(Ui::Back);
+                            self.notify(if zh {
+                                "金币不足！去跑比赛赚金币吧"
+                            } else {
+                                "Not enough coins!"
+                            });
+                        }
+                    }
+                } else {
+                    match self.save.scrap_active(&self.reg) {
+                        Ok(val) => {
+                            self.audio.ui(Ui::Buy);
+                            self.garage_row = 0;
+                            self.notify(if zh {
+                                format!("拆解回收 +{val} 金币")
+                            } else {
+                                format!("Scrapped for +{val} coins")
+                            });
+                        }
+                        Err(_) => {
+                            self.audio.ui(Ui::Back);
+                            self.notify(if zh {
+                                "最后一台车不能拆解"
+                            } else {
+                                "You can't scrap your last kart"
+                            });
                         }
                     }
                 }
@@ -328,93 +665,103 @@ impl App {
         }
     }
 
+    fn swatch_count(&self) -> usize {
+        if self.garage_row == 0 {
+            PAINT_PALETTE.len()
+        } else {
+            FLAME_PALETTE.len()
+        }
+    }
+
     fn update_license(&mut self, c: &Controls) {
+        let n = LICENSE_EXAMS.len();
         if c.nav(Button::Up) {
-            self.license_sel = (self.license_sel + LICENSE_EXAMS.len() - 1) % LICENSE_EXAMS.len();
-            self.audio.play_click();
+            self.license_sel = (self.license_sel + n - 1) % n;
+            self.moved();
         }
         if c.nav(Button::Down) {
-            self.license_sel = (self.license_sel + 1) % LICENSE_EXAMS.len();
-            self.audio.play_click();
+            self.license_sel = (self.license_sel + 1) % n;
+            self.moved();
         }
         if c.pressed(Button::B) {
-            self.audio.play_click();
-            self.screen = Screen::Title;
+            self.audio.ui(Ui::Back);
+            self.go_screen(Screen::Title);
             return;
         }
         if c.pressed(Button::A) || c.pressed(Button::Start) {
-            self.audio.play_click();
+            self.audio.ui(Ui::Ok);
             let ex = &LICENSE_EXAMS[self.license_sel];
-            self.start_race(ex.mode, ex.track_id, Some(ex.id), None);
+            self.go_race(ex.mode, ex.track_id, Some(ex.id), None);
+        }
+    }
+
+    fn restart_race(&mut self) {
+        if let Some(sim) = &self.sim {
+            let (m, tid, ex, tour) = (sim.mode, sim.track_def.id.clone(), sim.exam_id, sim.tour.clone());
+            self.go_race(m, &tid, ex, tour);
         }
     }
 
     fn update_race(&mut self, dt: f32, c: &Controls) {
         if c.pressed(Button::Start) {
-            self.audio.play_click();
+            self.audio.ui(Ui::Ok);
             self.pause_sel = if self.pause_sel.is_some() { None } else { Some(0) };
+            self.focus_t = 0.0;
             return;
         }
-        if let Some(sel) = &mut self.pause_sel {
+        if let Some(sel) = self.pause_sel {
+            const N: usize = 5;
             if c.nav(Button::Up) {
-                *sel = (*sel + 3) % 4;
-                self.audio.play_click();
+                self.pause_sel = Some((sel + N - 1) % N);
+                self.moved();
             }
             if c.nav(Button::Down) {
-                *sel = (*sel + 1) % 4;
-                self.audio.play_click();
+                self.pause_sel = Some((sel + 1) % N);
+                self.moved();
             }
             if c.pressed(Button::B) {
+                self.audio.ui(Ui::Back);
                 self.pause_sel = None;
                 return;
             }
             if c.pressed(Button::A) {
-                self.audio.play_click();
-                match *sel {
+                self.audio.ui(Ui::Ok);
+                match sel {
                     0 => self.pause_sel = None,
-                    1 => {
+                    1 => self.restart_race(),
+                    2 => {
                         self.save.novice_boost_assist = !self.save.novice_boost_assist;
                         self.save.persist();
                         if let Some(sim) = &mut self.sim {
                             sim.novice_assist = self.save.novice_boost_assist;
                         }
                     }
-                    2 => {
-                        if let Some(sim) = &self.sim {
-                            let (m, tid, ex, tour) = (sim.mode, sim.track_def.id.clone(), sim.exam_id, sim.tour.clone());
-                            self.start_race(m, &tid, ex, tour);
-                        }
-                    }
-                    _ => {
-                        self.sim = None;
-                        self.pause_sel = None;
-                        self.screen = Screen::Title;
-                    }
+                    3 => self.save.toggle_lang(),
+                    _ => self.go_screen(Screen::Title),
                 }
             }
             return;
         }
-
-        // Exit Drift Lab free practice anytime with Select
-        if c.pressed(Button::Select) {
-            if let Some(sim) = &self.sim {
-                if sim.effective_mode() == RaceMode::DriftLab {
-                    self.sim = None;
-                    self.screen = Screen::Title;
-                    return;
-                }
-            }
+        if c.select_long() {
+            self.audio.ui(Ui::Ok);
+            self.restart_race();
+            return;
         }
 
+        let zh = self.zh();
         let Some(sim) = &mut self.sim else {
-            self.screen = Screen::Title;
+            self.set_screen(Screen::Title);
             return;
         };
 
         self.sim_accum = (self.sim_accum + dt).min(0.1);
         let mut steps = 0;
         while self.sim_accum >= SIM_DT && steps < 8 {
-            let inp = if self.autopilot { sim.autopilot_input(0) } else { c.race_input() };
+            let inp = if self.autopilot {
+                sim.autopilot_input(0)
+            } else {
+                c.race_input()
+            };
             sim.step(inp, &self.reg);
             self.sim_accum -= SIM_DT;
             steps += 1;
@@ -423,26 +770,102 @@ impl App {
             self.audio.play(ev);
         }
 
+        // Feed the one-at-a-time message queue.
+        if sim.countdown_t <= 0.0 && !self.seen_countdown {
+            self.seen_countdown = true;
+            if sim.race_time_s < 0.5 {
+                self.hud_queue.push_back(HudMsg {
+                    text: "GO!".into(),
+                    color: pal::EMERALD,
+                    big: true,
+                });
+            }
+        }
+        let p = sim.player();
+        match p.last_tech {
+            Some((tech, t)) => {
+                let fresh = match self.seen_tech {
+                    Some((old, ot)) => old != tech || t > ot + 0.05,
+                    None => true,
+                };
+                let label = tech.label(zh);
+                let repeat = self.hud_cur.as_ref().is_some_and(|(m, _)| m.text == label)
+                    || self.hud_queue.back().is_some_and(|m| m.text == label);
+                if fresh && !repeat && tech != Technique::Drift {
+                    let color = match tech {
+                        Technique::Drs => pal::CYAN,
+                        _ => pal::GOLD,
+                    };
+                    self.hud_queue.push_back(HudMsg {
+                        text: tech.label(zh).to_string(),
+                        color,
+                        big: true,
+                    });
+                }
+                self.seen_tech = Some((tech, t));
+            }
+            None => self.seen_tech = None,
+        }
+        match &sim.banner {
+            Some((msg, _)) if *msg != self.seen_banner => {
+                self.seen_banner = msg.clone();
+                self.hud_queue.push_back(HudMsg {
+                    text: msg.clone(),
+                    color: pal::GOLD,
+                    big: false,
+                });
+            }
+            None => self.seen_banner.clear(),
+            _ => {}
+        }
+        while self.hud_queue.len() > 3 {
+            self.hud_queue.pop_front();
+        }
+        if let Some((_, t)) = &mut self.hud_cur {
+            *t += dt;
+        }
+        if self
+            .hud_cur
+            .as_ref()
+            .is_some_and(|(m, t)| *t >= if m.big { 0.95 } else { 1.6 })
+        {
+            self.hud_cur = None;
+        }
+        if self.hud_cur.is_none() {
+            self.hud_cur = self.hud_queue.pop_front().map(|m| (m, 0.0));
+        }
+
         if sim.outcome.is_some() {
             sim.apply_outcome_to_save(&mut self.save);
             self.result_sel = 0;
-            self.screen = Screen::Result;
+            self.set_screen(Screen::Result);
         }
     }
 
-    fn update_result(&mut self, c: &Controls) {
-        if c.nav(Button::Left) || c.nav(Button::Right) || c.nav(Button::Up) || c.nav(Button::Down) {
+    fn update_result(&mut self, dt: f32, c: &Controls) {
+        let promoted = self
+            .sim
+            .as_ref()
+            .and_then(|s| s.outcome.as_ref())
+            .is_some_and(|o| o.license_promoted.is_some());
+        if promoted && self.screen_t - dt < STAMP_T && self.screen_t >= STAMP_T {
+            self.audio.ui(Ui::Stamp);
+        }
+        if c.nav(Button::Left) {
+            self.result_sel = (self.result_sel + 2) % 3;
+            self.moved();
+        }
+        if c.nav(Button::Right) {
             self.result_sel = (self.result_sel + 1) % 3;
-            self.audio.play_click();
+            self.moved();
         }
         if c.pressed(Button::B) {
-            self.audio.play_click();
-            self.sim = None;
-            self.screen = Screen::Title;
+            self.audio.ui(Ui::Back);
+            self.go_screen(Screen::Title);
             return;
         }
         if c.pressed(Button::A) || c.pressed(Button::Start) {
-            self.audio.play_click();
+            self.audio.ui(Ui::Ok);
             let (mode, tid, ex, tour, next_tour) = if let Some(sim) = &self.sim {
                 let nt = sim.outcome.as_ref().and_then(|o| {
                     if o.tour_round_done && !o.tour_finished {
@@ -461,52 +884,61 @@ impl App {
             match self.result_sel {
                 0 => {
                     if let Some(nt) = next_tour {
-                        self.start_race(RaceMode::Tournament, &tid, None, Some(nt));
+                        self.go_race(RaceMode::Tournament, &tid, None, Some(nt));
                     } else {
-                        let reset_tour = tour.map(|_| TourState { round: 0, scores: [0; 4] });
-                        self.start_race(mode, &tid, ex, reset_tour);
+                        let reset_tour = tour.map(|_| TourState {
+                            round: 0,
+                            scores: [0; 4],
+                        });
+                        self.go_race(mode, &tid, ex, reset_tour);
                     }
                 }
                 1 => {
-                    self.sim = None;
                     self.garage_tab = 0;
                     self.garage_row = 0;
-                    self.screen = Screen::Garage;
+                    self.go_screen(Screen::Garage);
                 }
-                _ => {
-                    self.sim = None;
-                    self.screen = Screen::Title;
-                }
+                _ => self.go_screen(Screen::Title),
             }
         }
     }
 
     /// Renders the 3D viewport into explicit framebuffer rectangle `(vp_x, vp_y, vp_w, vp_h)`.
     pub fn render_3d(&mut self, vp_x: i32, vp_y: i32, vp_w: i32, vp_h: i32, fb_w: i32, fb_h: i32) {
-        match self.screen {
+        let cam = match self.screen {
             Screen::Race | Screen::Result => {
                 if let Some(sim) = &self.sim {
-                    self.r3d.draw_race_3d(&self.reg, sim, self.time_s, vp_x, vp_y, vp_w, vp_h, fb_w, fb_h);
+                    self.r3d
+                        .draw_race_3d(&self.reg, sim, self.time_s, vp_x, vp_y, vp_w, vp_h, fb_w, fb_h);
                 }
+                return;
             }
-            Screen::Title => {
-                let kart = self.save.active_kart().clone();
-                self.r3d.draw_showroom_3d(&self.reg, &kart, self.orbit_yaw, self.time_s, true, vp_x, vp_y, vp_w, vp_h, fb_w, fb_h);
-            }
-            Screen::Garage => {
-                let kart = self.save.active_kart().clone();
-                self.r3d.draw_showroom_3d(&self.reg, &kart, self.orbit_yaw, self.time_s, false, vp_x, vp_y, vp_w, vp_h, fb_w, fb_h);
-            }
-            Screen::Modes | Screen::License => {
-                let kart = self.save.active_kart().clone();
-                self.r3d.draw_showroom_3d(&self.reg, &kart, self.orbit_yaw, self.time_s, true, vp_x, vp_y, vp_w, vp_h, fb_w, fb_h);
-            }
-        }
+            Screen::Title => ShowCam::LOBBY,
+            Screen::Garage => ShowCam::GARAGE,
+            Screen::Modes | Screen::License => ShowCam::BACKDROP,
+        };
+        let kart = self.save.active_kart().clone();
+        self.r3d.draw_showroom_3d(
+            &self.reg,
+            &kart,
+            self.orbit_yaw,
+            self.time_s,
+            cam,
+            vp_x,
+            vp_y,
+            vp_w,
+            vp_h,
+            fb_w,
+            fb_h,
+        );
     }
 
     pub fn sky_colors(&self) -> (Color, Color) {
         if let Some(sim) = &self.sim {
-            (parse_hex_color(&sim.track_def.sky_top), parse_hex_color(&sim.track_def.sky_horizon))
+            (
+                parse_hex_color(&sim.track_def.sky_top),
+                parse_hex_color(&sim.track_def.sky_horizon),
+            )
         } else {
             (rgb(0x1677D2), rgb(0xBAE6FD))
         }
@@ -523,555 +955,1241 @@ impl App {
             Screen::Result => self.draw_result(c),
         }
         if let Some((msg, t)) = &self.toast {
-            let a = (t * 2.0).clamp(0.0, 1.0);
-            let w = ui::measure(msg, 13.5, true) + 28.0;
-            ui::rrect((ui::W - w) * 0.5, 16.0, w, 28.0, 14.0, rgba(0x0F172A, 0.92 * a));
-            ui::rrect((ui::W - w) * 0.5, 16.0, w, 2.0, 2.0, rgba(0xFACC15, 0.9 * a));
-            ui::text(msg, ui::W * 0.5, 22.0, 13.5, pal::GOLD, true, Align::Center);
-        }
-    }
-
-    fn draw_title(&self, c: &Controls) {
-        let zh = self.zh();
-        let kart = self.save.active_kart();
-        let vdef = self.reg.vehicle(&kart.vehicle_id);
-
-        // Open, vibrant PopKart Title Screen: NO dark opaque wall hiding the sunny Bund waterfront!
-        // Top-right compact floating wallet + license badge
-        ui::rrect(354.0, 14.0, 270.0, 32.0, 16.0, rgba(0x131D36, 0.84));
-        ui::pill_tag(self.save.license.code(), 360.0, 20.0, pal::GOLD, pal::INK);
-        ui::text(self.save.license.speed_class().label(), 432.0, 23.0, 11.5, pal::CYAN, true, Align::Left);
-        ui::text(&format!("{} COINS", self.save.coins), 612.0, 22.0, 13.5, pal::GOLD, true, Align::Right);
-
-        // Bold outlined arcade logo floating directly over sunny sky!
-        ui::text_outline("CITYCART", 24.0, 18.0, 42.0, pal::GOLD, Align::Left);
-        ui::checker_bar(24.0, 64.0, 236.0, 10.0);
-        ui::text_outline(
-            if zh { "城市卡丁车 · 上海外滩街头漂移" } else { "STREET POPKART DRIFT RACER" },
-            24.0,
-            78.0,
-            15.0,
-            pal::WHITE,
-            Align::Left,
-        );
-
-        // Sleek floating active kart badge
-        ui::rrect(22.0, 110.0, 258.0, 50.0, 12.0, rgba(0x131D36, 0.82));
-        let kname = if zh { &vdef.name_zh } else { &vdef.name };
-        ui::text(kname, 34.0, 118.0, 13.5, pal::WHITE, true, Align::Left);
-        if kart.clunker {
-            ui::pill_tag(if zh { "报废 -20%" } else { "CLUNKER" }, 204.0, 116.0, pal::CORAL, pal::WHITE);
-        } else {
-            let rem = format!("{}/{}", kart.remaining_races(), kart.max_races);
-            ui::pill_tag(&rem, 222.0, 116.0, pal::EMERALD, pal::INK);
-        }
-        ui::text(
-            &format!(
-                "{} Lv.{}/{}/{}/{}",
-                if zh { "四槽改装" } else { "TUNE" },
-                kart.upgrades.engine,
-                kart.upgrades.wheels,
-                kart.upgrades.nitro,
-                kart.upgrades.ecu
-            ),
-            34.0,
-            138.0,
-            11.5,
-            pal::CYAN,
-            true,
-            Align::Left,
-        );
-
-        // Vibrant floating arcade menu pills!
-        let items = if zh {
-            [
-                ("极速开跑 · 上海外滩", "立即发车计时赛 / 幽灵车对决"),
-                ("六大赛事与赛道", "练习场 · 卡点 · 淘汰 · F1大奖赛 · 巡回赛"),
-                ("3D 车库与改装工坊", "买名梗新车 · 四槽位改装 · 涂装 · 报废换币"),
-                ("驾照考场 (L3 → PRO)", "解锁 S1-S4 极速等级与高额奖金"),
-            ]
-        } else {
-            [
-                ("QUICK RACE · SHANGHAI", "Launch straight into Bund Time Attack"),
-                ("6 MODES & CIRCUITS", "Drift Lab · Hot Gate · Knockout · F1 GP · Tour"),
-                ("3D GARAGE & TUNING", "Buy Cars · 4-Slot Upgrades · Paint · Scrap"),
-                ("LICENSE HALL (L3 → PRO)", "Pass exams to unlock S1–S4 speed classes"),
-            ]
-        };
-
-        for (i, (title, desc)) in items.iter().enumerate() {
-            let y = 176.0 + i as f32 * 58.0;
-            let sel = i == self.title_sel;
-            let x = if sel { 30.0 } else { 22.0 };
-            if sel {
-                ui::panel_border(x, y, 266.0, 48.0, pal::RED, pal::GOLD);
-                ui::text_shadow(title, x + 14.0, y + 7.0, 15.0, pal::GOLD, true, Align::Left);
-                ui::text(desc, x + 14.0, y + 27.0, 11.0, pal::WHITE, true, Align::Left);
-            } else {
-                ui::panel_border(x, y, 258.0, 46.0, rgba(0x172442, 0.84), rgba(0xFFFFFF, 0.25));
-                ui::text(title, x + 14.0, y + 6.0, 14.0, pal::WHITE, true, Align::Left);
-                ui::text(desc, x + 14.0, y + 25.0, 10.5, pal::MUTED, false, Align::Left);
-            }
-        }
-
-        // Right bottom badge naming the showcased kart passive
-        let ptxt = if zh { &vdef.passive_desc_zh } else { &vdef.passive_desc };
-        let pw = (ui::measure(ptxt, 10.8, true) + 24.0).min(312.0);
-        let px = (ui::W - 14.0 - pw).max(314.0);
-        ui::rrect(px, 398.0, pw, 32.0, 16.0, rgba(0x131D36, 0.84));
-        ui::text(ptxt, px + pw * 0.5, 407.0, 10.8, pal::GOLD, true, Align::Center);
-
-        ui::prompts(&[
-            (c.label(Button::A), if zh { "确认" } else { "Select" }),
-            (c.label(Button::Select), if zh { "中/EN" } else { "Lang" }),
-        ]);
-    }
-
-    fn draw_modes(&self, c: &Controls) {
-        let zh = self.zh();
-        ui::panel(16.0, 16.0, 356.0, 418.0, 0.90);
-        ui::text(
-            if zh { "赛事模式与赛道选择" } else { "RACE MODES & CIRCUITS" },
-            32.0,
-            28.0,
-            20.0,
-            pal::GOLD,
-            true,
-            Align::Left,
-        );
-
-        let track = &self.reg.tracks[self.track_sel];
-        ui::rrect(28.0, 58.0, 332.0, 38.0, 8.0, rgba(0x1E293B, 0.92));
-        let tlabel = format!(
-            "◀  {}  ▶",
-            if zh { &track.name_zh } else { &track.name }
-        );
-        ui::text(&tlabel, 194.0, 68.0, 14.5, pal::CYAN, true, Align::Center);
-
-        let descs_zh = [
-            "自由练漂移 + 小喷/双喷遥测 · 不耗车辆里程!",
-            "3 圈刷圈速 + 个人最佳幽灵车实时同屏对决",
-            "26 秒倒计时冲过霓虹卡点门续命 · 冲刺 SS 级",
-            "4 车同屏竞速 · 每圈末位立即淘汰决出冠军",
-            "Q1 排位 + 4 圈正赛 + 2.5 秒进站换胎 + 双 DRS 区",
-            "上海街头三连赛 (卡点 → 淘汰 → F1) 累积积分夺杯",
-        ];
-        let descs_en = [
-            "Free practice + live drift telemetry · ZERO mileage cost!",
-            "3-lap sprint vs your deterministic PB Ghost replay",
-            "26s timer + neon Hot Gates (+8.5s) · chase SS rank",
-            "4-kart pack · last place eliminated every lap!",
-            "Q1 Qualifying + 4-Lap GP + 2.5s Pit Stop + Dual DRS",
-            "3-Event Street Cup (Hot Gate -> Knockout -> F1 GP)",
-        ];
-
-        for (i, &m) in RaceMode::ALL.iter().enumerate() {
-            let y = 108.0 + i as f32 * 52.0;
-            let sel = i == self.mode_sel;
-            if sel {
-                ui::panel_border(28.0, y, 332.0, 45.0, rgba(0x1D4ED8, 0.88), pal::GOLD);
-            } else {
-                ui::rrect(28.0, y, 332.0, 45.0, 8.0, rgba(0x1E293B, 0.72));
-            }
-            ui::text(m.name(zh), 40.0, y + 6.0, 14.0, if sel { pal::GOLD } else { pal::CREAM }, true, Align::Left);
+            let a = (t * 3.0).clamp(0.0, 1.0);
+            let drop = ui::ease_out_back(((2.4 - t) / 0.3).clamp(0.0, 1.0));
+            let w = ui::measure(msg, 13.0, true) + 40.0;
+            let x = (ui::W - w) * 0.5;
+            let y = -36.0 + 50.0 * drop;
+            ui::plate(x, y, w, 28.0, Plate::new(rgba(0x16234A, 0.97 * a)), self.time_s);
+            ui::coin(x + 16.0, y + 14.0, 6.0);
             ui::text(
-                if zh { descs_zh[i] } else { descs_en[i] },
-                40.0,
-                y + 25.0,
-                11.0,
-                if sel { pal::CREAM } else { pal::MUTED },
-                false,
+                msg,
+                x + 28.0,
+                y + 7.0,
+                13.0,
+                ui::with_alpha(pal::GOLD, a),
+                true,
                 Align::Left,
             );
         }
+        if self.wipe_t >= 0.0 {
+            ui::wipe(self.wipe_t);
+        }
+    }
 
-        // Right-side track record panel
-        ui::panel(386.0, 16.0, 238.0, 150.0, 0.86);
+    // -----------------------------------------------------------------
+    // Shared pieces
+    // -----------------------------------------------------------------
+
+    /// Slides `f` in from `dx` pixels away, `delay` s after the screen appears.
+    fn slide_in(&self, delay: f32, dx: f32, dy: f32, f: impl FnOnce()) {
+        let k = 1.0 - ui::ease_out_back(ui::phase(self.screen_t, delay, 0.42));
+        if k.abs() > 1e-3 {
+            unsafe {
+                ffi::rlPushMatrix();
+                ffi::rlTranslatef(dx * k, dy * k, 0.0);
+            }
+            f();
+            unsafe { ffi::rlPopMatrix() };
+        } else {
+            f();
+        }
+    }
+
+    fn license_badge(&self, x: f32, y: f32) -> f32 {
+        let zh = self.zh();
+        let lic = self.save.license;
+        let name = lic.name(zh);
+        let cw = (ui::measure(lic.code(), 11.0, true) + 14.0).max(26.0);
+        let w = ui::measure(name, 12.0, true) + cw + 18.0;
+        ui::rrect(x - 2.0, y - 2.0, w + 4.0, 32.0, 16.0, ui::INK);
+        ui::rrect(x, y, w, 28.0, 14.0, rgba(0x16234A, 0.96));
+        ui::rrect(x + 1.0, y + 1.0, cw, 26.0, 13.0, ui::INK);
+        ui::rrect(x + 3.0, y + 3.0, cw - 4.0, 22.0, 11.0, pal::EMERALD);
         ui::text(
-            if zh { "当前赛道纪录" } else { "TRACK RECORDS" },
-            400.0,
-            26.0,
-            14.5,
-            pal::GOLD,
+            lic.code(),
+            x + 1.0 + cw * 0.5,
+            y + 7.5,
+            11.0,
+            ui::INK,
             true,
-            Align::Left,
+            Align::Center,
         );
-        let rec = self.save.records.get(&track.id);
-        let pb = rec
-            .and_then(|r| r.best_ms)
-            .map(format_time_ms)
-            .unwrap_or_else(|| "--:--.--".into());
-        let rush = rec.map(|r| format!("{} ({})", r.best_rush_gates, r.best_rush_rank)).unwrap_or_else(|| "-".into());
-        let f1w = rec.map(|r| r.f1_wins).unwrap_or(0);
-        ui::text(&format!("PB Time:  {pb}"), 400.0, 56.0, 13.0, pal::CREAM, true, Align::Left);
-        ui::text(&format!("Hot Gate: {rush}"), 400.0, 80.0, 13.0, pal::EMERALD, false, Align::Left);
-        ui::text(&format!("F1 Wins:  {f1w}"), 400.0, 104.0, 13.0, pal::CYAN, false, Align::Left);
-        ui::text(
-            &format!("Gold: {}", format_time_ms(track.gold_ms)),
-            400.0,
-            130.0,
-            12.0,
-            pal::GOLD,
-            false,
-            Align::Left,
-        );
+        ui::text(name, x + cw + 8.0, y + 7.0, 12.0, pal::WHITE, true, Align::Left);
+        w
+    }
 
-        ui::prompts(&[
+    fn top_right_coins(&self) {
+        ui::coin_chip(626.0, 12.0, &fmt_coins(self.save.coins), 16.0);
+    }
+
+    fn stat_rows(&self, x: f32, y: f32, w: f32, base: [u32; 4], gain: [u32; 4], gap: f32) {
+        let zh = self.zh();
+        let labels = if zh {
+            ["极速", "漂移", "集气", "氮气"]
+        } else {
+            ["SPD", "DRF", "CHG", "N2O"]
+        };
+        let cols = [pal::GOLD, pal::CYAN, pal::EMERALD, rgb(0xFF5A7A)];
+        for i in 0..4 {
+            let yy = y + i as f32 * gap;
+            ui::text(labels[i], x, yy, 11.5, pal::MUTED, true, Align::Left);
+            let bx = x + 34.0;
+            let bw = w - 34.0 - 30.0;
+            let g = gain[i].saturating_sub(base[i]);
+            ui::seg_bar(
+                bx,
+                yy + 2.0,
+                bw,
+                9.0,
+                base[i] as f32 / 100.0,
+                cols[i],
+                g as f32 / 100.0,
+                self.time_s,
+            );
+            let v = if g > 0 {
+                format!("{}", gain[i])
+            } else {
+                format!("{}", base[i])
+            };
+            ui::text(
+                &v,
+                x + w,
+                yy - 1.0,
+                13.0,
+                if g > 0 { pal::EMERALD } else { pal::WHITE },
+                true,
+                Align::Right,
+            );
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Lobby
+    // -----------------------------------------------------------------
+
+    fn draw_title(&self, c: &Controls) {
+        let zh = self.zh();
+        let t = self.screen_t;
+        let kart = self.save.active_kart();
+        let vdef = self.reg.vehicle(&kart.vehicle_id);
+
+        // Logo drops in with a bounce.
+        let drop = ui::ease_out_back(ui::phase(t, 0.0, 0.55));
+        let ly = -70.0 + 80.0 * drop;
+        ui::text_outline("CITYCART", 24.0, ly, 34.0, pal::GOLD, Align::Left);
+        let sub = if zh { "城市卡丁车" } else { "STREET KART" };
+        ui::plate(
+            30.0,
+            ly + 44.0,
+            ui::measure(sub, 13.0, true) + 26.0,
+            22.0,
+            Plate::new(pal::RED),
+            self.time_s,
+        );
+        ui::text(sub, 43.0, ly + 48.0, 13.0, pal::WHITE, true, Align::Left);
+        ui::checker_bar(30.0 + ui::measure(sub, 13.0, true) + 38.0, ly + 50.0, 108.0, 10.0);
+
+        // Top-right status chips.
+        self.slide_in(0.1, 0.0, -60.0, || {
+            let cw = ui::coin_chip(626.0, 12.0, &fmt_coins(self.save.coins), 16.0);
+            let cls = self.save.license.speed_class().label();
+            let sw = ui::measure(cls, 12.0, true) + 22.0;
+            let sx = 626.0 - cw - 10.0 - sw;
+            ui::rrect(sx - 2.0, 12.0, sw + 4.0, 32.0, 16.0, ui::INK);
+            ui::rrect(sx, 14.0, sw, 28.0, 14.0, rgba(0x16234A, 0.96));
+            ui::text(cls, sx + 11.0, 21.0, 12.0, pal::CYAN, true, Align::Left);
+            let lic = self.save.license;
+            let lw =
+                ui::measure(lic.name(zh), 12.0, true) + (ui::measure(lic.code(), 11.0, true) + 14.0).max(26.0) + 18.0;
+            self.license_badge(sx - 10.0 - lw, 14.0);
+        });
+
+        // Mode tiles.
+        let track = &self.reg.tracks[self.track_sel];
+        let tname = if zh {
+            track.name_zh.as_str()
+        } else {
+            track.name.as_str()
+        };
+        let quick_sub = if zh {
+            format!("{tname} · 计时赛 · 幽灵车")
+        } else {
+            format!("{tname} · Time Attack · Ghost")
+        };
+        let lab_done = ["l3_1", "l2_1", "l1_1"]
+            .iter()
+            .filter(|e| self.save.passed_exams.contains(**e))
+            .count();
+        let owned = self.save.garage.len();
+        let tune = kart.upgrades.total();
+        let exams_passed = self.save.passed_exams.len();
+        let tiles: [(f32, f32, f32, f32, Color, &str, String, Icon); 5] = [
+            (
+                26.0,
+                98.0,
+                306.0,
+                102.0,
+                pal::RED,
+                if zh { "快速开跑" } else { "QUICK RACE" },
+                quick_sub,
+                Icon::Flag,
+            ),
+            (
+                26.0,
+                214.0,
+                146.0,
+                80.0,
+                rgb(0x1E8FF0),
+                if zh { "赛事" } else { "RACES" },
+                if zh {
+                    "6 种赛制 · 巡回杯".into()
+                } else {
+                    "6 modes · Tour".into()
+                },
+                Icon::Trophy,
+            ),
+            (
+                186.0,
+                214.0,
+                146.0,
+                80.0,
+                rgb(0xF59E0B),
+                if zh { "车库" } else { "GARAGE" },
+                if zh {
+                    format!("改装 {tune}/16 · {owned} 台车")
+                } else {
+                    format!("Tune {tune}/16 · {owned} karts")
+                },
+                Icon::Wrench,
+            ),
+            (
+                26.0,
+                306.0,
+                146.0,
+                80.0,
+                rgb(0x16A866),
+                if zh { "驾照" } else { "LICENSE" },
+                if zh {
+                    format!("已考过 {exams_passed}/{}", LICENSE_EXAMS.len())
+                } else {
+                    format!("Passed {exams_passed}/{}", LICENSE_EXAMS.len())
+                },
+                Icon::Card,
+            ),
+            (
+                186.0,
+                306.0,
+                146.0,
+                80.0,
+                rgb(0x8B5CF6),
+                if zh { "练习场" } else { "DRIFT LAB" },
+                if zh {
+                    format!("技巧考 {lab_done}/3")
+                } else {
+                    format!("Skill exams {lab_done}/3")
+                },
+                Icon::Cone,
+            ),
+        ];
+        for (i, (x, y, w, h, fill, title, sub, icon)) in tiles.iter().enumerate() {
+            let sel = i == self.title_sel;
+            self.slide_in(0.08 + i as f32 * 0.06, -460.0, 0.0, || {
+                let (px, py, pw, ph) = ui::plate(
+                    *x,
+                    *y,
+                    *w,
+                    *h,
+                    Plate::new(*fill).focus(self.focus(sel)).dim(!sel),
+                    self.time_s,
+                );
+                ui::icon(
+                    *icon,
+                    px + pw - ph * 0.42,
+                    py + ph * 0.56,
+                    ph * 0.66,
+                    rgba(0xFFFFFF, if sel { 0.34 } else { 0.22 }),
+                );
+                let big = i == 0;
+                ui::text_shadow(
+                    title,
+                    px + 16.0,
+                    py + if big { 14.0 } else { 10.0 },
+                    if big { 30.0 } else { 20.0 },
+                    pal::WHITE,
+                    true,
+                    Align::Left,
+                );
+                ui::text(
+                    sub,
+                    px + 16.0,
+                    py + ph - 24.0,
+                    11.5,
+                    rgba(0xFFFFFF, 0.92),
+                    true,
+                    Align::Left,
+                );
+            });
+        }
+
+        // Current kart plate (top right), kart itself stands on the plaza below.
+        self.slide_in(0.22, 340.0, 0.0, || {
+            let (x, y, w, h) = (372.0, 58.0, 254.0, 120.0);
+            ui::plate(x, y, w, h, Plate::dark(), self.time_s);
+            let name = if zh { &vdef.name_zh } else { &vdef.name };
+            ui::text(name, x + 14.0, y + 8.0, 15.0, pal::GOLD, true, Align::Left);
+            let state = if kart.clunker {
+                if zh {
+                    "报废车 -20%".to_string()
+                } else {
+                    "CLUNKER -20%".to_string()
+                }
+            } else if zh {
+                format!("剩 {}/{} 场", kart.remaining_races(), kart.max_races)
+            } else {
+                format!("{}/{} races left", kart.remaining_races(), kart.max_races)
+            };
+            let meta = if zh {
+                format!("改装 {tune}/16 · {state}")
+            } else {
+                format!("Tune {tune}/16 · {state}")
+            };
+            ui::text(
+                &meta,
+                x + 14.0,
+                y + 29.0,
+                11.0,
+                if kart.clunker { pal::CORAL } else { pal::CYAN },
+                true,
+                Align::Left,
+            );
+            let st = kart.computed(vdef);
+            let base = [st.speed, st.drift, st.charge, st.nitro];
+            self.stat_rows(x + 14.0, y + 50.0, w - 30.0, base, base, 16.0);
+        });
+
+        let mut hints = vec![(c.label(Button::A), if zh { "确认" } else { "OK" })];
+        if self.save.garage.len() > 1 {
+            hints.push(("L1/R1", if zh { "换车" } else { "Kart" }));
+        }
+        hints.push((c.label(Button::Select), "中/EN"));
+        ui::hint_bar(&hints);
+    }
+
+    // -----------------------------------------------------------------
+    // Modes
+    // -----------------------------------------------------------------
+
+    fn draw_modes(&self, c: &Controls) {
+        let zh = self.zh();
+        ui::rrect(0.0, 0.0, ui::W, ui::H, 0.0, rgba(0x0B1328, 0.38));
+        self.slide_in(0.0, 0.0, -50.0, || {
+            ui::ribbon(
+                if zh { "选择赛事" } else { "PICK A RACE" },
+                20.0,
+                14.0,
+                pal::RED,
+                18.0,
+                self.time_s,
+            );
+            self.top_right_coins();
+        });
+
+        for (i, &m) in RaceMode::ALL.iter().enumerate() {
+            let sel = i == self.mode_sel;
+            let y = 66.0 + i as f32 * 56.0;
+            self.slide_in(0.05 + i as f32 * 0.05, -420.0, 0.0, || {
+                let (px, py, _pw, ph) = ui::plate(
+                    28.0,
+                    y,
+                    300.0,
+                    46.0,
+                    Plate::new(mode_color(m)).focus(self.focus(sel)).dim(!sel),
+                    self.time_s,
+                );
+                ui::slant(px + 8.0, py + 6.0, 40.0, ph - 12.0, ui::INK, ui::INK);
+                ui::icon(mode_icon(m), px + 28.0, py + ph * 0.5, 24.0, pal::WHITE);
+                ui::text_shadow(m.name(zh), px + 58.0, py + 5.0, 15.0, pal::WHITE, true, Align::Left);
+                let d = if zh { MODE_DESC_ZH[i] } else { MODE_DESC_EN[i] };
+                ui::text(d, px + 58.0, py + 26.0, 10.5, rgba(0xFFFFFF, 0.9), true, Align::Left);
+            });
+        }
+
+        let mode = RaceMode::ALL[self.mode_sel];
+        let ti = if mode == RaceMode::DriftLab {
+            self.reg
+                .tracks
+                .iter()
+                .position(|t| t.id == "drift_lab")
+                .unwrap_or(self.track_sel)
+        } else {
+            self.track_sel
+        };
+        let track = &self.reg.tracks[ti];
+        self.slide_in(0.15, 360.0, 0.0, || {
+            let (x, y, w, h) = (352.0, 62.0, 272.0, 344.0);
+            ui::plate(x, y, w, h, Plate::dark(), self.time_s);
+            // Track selector header.
+            let name = if zh { &track.name_zh } else { &track.name };
+            ui::slant(x + 12.0, y + 10.0, w - 24.0, 32.0, rgb(0x0E1730), rgb(0x0E1730));
+            ui::text(name, x + w * 0.5, y + 17.0, 15.0, pal::GOLD, true, Align::Center);
+            if mode != RaceMode::DriftLab {
+                let nudge = (self.time_s * 6.0).sin() * 2.0;
+                arrow(x + 26.0 - nudge, y + 26.0, -1.0, pal::GOLD);
+                arrow(x + w - 26.0 + nudge, y + 26.0, 1.0, pal::GOLD);
+            }
+            // Track outline.
+            let (bx, by, bw, bh) = (x + 20.0, y + 54.0, w - 40.0, 140.0);
+            ui::rrect(bx, by, bw, bh, 10.0, rgba(0x0B1328, 0.7));
+            if let Some(pts) = self.track_previews.get(ti) {
+                let r = (bw.min(bh) * 0.5 - 12.0).max(10.0);
+                let (cx, cy) = (bx + bw * 0.5, by + bh * 0.5);
+                let map = |p: (f32, f32)| Vector2 {
+                    x: cx + p.0 * r * 1.25,
+                    y: cy + p.1 * r,
+                };
+                unsafe {
+                    for k in 0..pts.len() {
+                        let a = map(pts[k]);
+                        let b = map(pts[(k + 1) % pts.len()]);
+                        ffi::DrawLineEx(a, b, 9.0, ui::INK);
+                    }
+                    for k in 0..pts.len() {
+                        let a = map(pts[k]);
+                        let b = map(pts[(k + 1) % pts.len()]);
+                        ffi::DrawLineEx(a, b, 5.0, rgb(0xE5E7EB));
+                    }
+                    let n = pts.len().max(1);
+                    let lap = (self.time_s * 0.12).fract();
+                    let dot = map(pts[((lap * n as f32) as usize).min(n - 1)]);
+                    ffi::DrawCircleV(dot, 6.0, ui::INK);
+                    ffi::DrawCircleV(dot, 4.5, pal::GOLD);
+                    let start = map(pts[0]);
+                    ffi::DrawRectangleRec(
+                        ffi::Rectangle {
+                            x: start.x - 6.0,
+                            y: start.y - 6.0,
+                            width: 12.0,
+                            height: 12.0,
+                        },
+                        ui::INK,
+                    );
+                    ffi::DrawRectangleRec(
+                        ffi::Rectangle {
+                            x: start.x - 4.0,
+                            y: start.y - 4.0,
+                            width: 4.0,
+                            height: 4.0,
+                        },
+                        pal::WHITE,
+                    );
+                    ffi::DrawRectangleRec(
+                        ffi::Rectangle {
+                            x: start.x,
+                            y: start.y,
+                            width: 4.0,
+                            height: 4.0,
+                        },
+                        pal::WHITE,
+                    );
+                }
+            }
+            // Records and medals.
+            let rec = self.save.records.get(&track.id);
+            let pb = rec
+                .and_then(|r| r.best_ms)
+                .map(format_time_ms)
+                .unwrap_or_else(|| "--:--.--".into());
+            let ry = y + 206.0;
+            ui::text(
+                if zh { "个人最佳" } else { "BEST" },
+                x + 20.0,
+                ry,
+                11.5,
+                pal::MUTED,
+                true,
+                Align::Left,
+            );
+            ui::text(&pb, x + w - 20.0, ry - 2.0, 16.0, pal::WHITE, true, Align::Right);
+            let best_medal = rec.map_or(0, |r| r.best_medal);
+            let medals = [
+                (1u8, rgb(0xCD7F32), track.bronze_ms),
+                (2, rgb(0xC0C8D4), track.silver_ms),
+                (3, pal::GOLD, track.gold_ms),
+            ];
+            for (k, (lv, col, ms)) in medals.iter().enumerate() {
+                let mx = x + 20.0 + k as f32 * 82.0;
+                let my = ry + 32.0;
+                let got = best_medal >= *lv;
+                unsafe {
+                    ffi::DrawCircleV(
+                        Vector2 {
+                            x: mx + 10.0,
+                            y: my + 8.0,
+                        },
+                        10.5,
+                        ui::INK,
+                    );
+                    ffi::DrawCircleV(
+                        Vector2 {
+                            x: mx + 10.0,
+                            y: my + 8.0,
+                        },
+                        8.5,
+                        if got { *col } else { rgba(0xFFFFFF, 0.14) },
+                    );
+                }
+                ui::text(
+                    &format_time_ms(*ms),
+                    mx + 24.0,
+                    my + 2.0,
+                    11.0,
+                    if got { *col } else { pal::MUTED },
+                    true,
+                    Align::Left,
+                );
+            }
+            let rush = rec.map(|r| r.best_rush_gates).unwrap_or(0);
+            let f1w = rec.map(|r| r.f1_wins).unwrap_or(0);
+            let line = if zh {
+                format!("卡点最多 {rush} 门 · F1 冠军 {f1w} 次")
+            } else {
+                format!("Most gates {rush} · F1 wins {f1w}")
+            };
+            ui::text(&line, x + 20.0, ry + 62.0, 11.5, pal::CYAN, true, Align::Left);
+            let laps = match mode {
+                RaceMode::DriftLab => {
+                    if zh {
+                        "自由练习"
+                    } else {
+                        "Free run"
+                    }
+                }
+                RaceMode::CityF1GP => {
+                    if zh {
+                        "排位 + 4 圈"
+                    } else {
+                        "Quali + 4 laps"
+                    }
+                }
+                RaceMode::CheckpointRush => {
+                    if zh {
+                        "倒计时"
+                    } else {
+                        "Countdown"
+                    }
+                }
+                RaceMode::Tournament => {
+                    if zh {
+                        "3 站"
+                    } else {
+                        "3 events"
+                    }
+                }
+                _ => {
+                    if zh {
+                        "3 圈"
+                    } else {
+                        "3 laps"
+                    }
+                }
+            };
+            ui::plate(
+                x + 20.0,
+                y + h - 46.0,
+                108.0,
+                26.0,
+                Plate::new(mode_color(mode)),
+                self.time_s,
+            );
+            ui::text(laps, x + 74.0, y + h - 40.0, 12.0, pal::WHITE, true, Align::Center);
+        });
+
+        ui::hint_bar(&[
             (c.label(Button::A), if zh { "发车" } else { "Race" }),
-            ("◀▶", if zh { "换赛道" } else { "Track" }),
+            ("◀▶", if zh { "赛道" } else { "Track" }),
             (c.label(Button::B), if zh { "返回" } else { "Back" }),
         ]);
     }
+
+    // -----------------------------------------------------------------
+    // Garage
+    // -----------------------------------------------------------------
 
     fn draw_garage(&self, c: &Controls) {
         let zh = self.zh();
         let kart = self.save.active_kart();
         let vdef = self.reg.vehicle(&kart.vehicle_id);
         let stats = kart.computed(vdef);
+        let base = [stats.speed, stats.drift, stats.charge, stats.nitro];
 
-        // Left top header over 3D kart turntable
-        ui::rrect(16.0, 14.0, 296.0, 62.0, 10.0, rgba(0x0F172A, 0.84));
+        // Tabs strip.
+        self.slide_in(0.0, 0.0, -50.0, || {
+            let tabs = if zh {
+                ["改装", "涂装", "车行"]
+            } else {
+                ["TUNE", "STYLE", "DEALER"]
+            };
+            let widths: Vec<f32> = tabs.iter().map(|s| ui::measure(s, 13.0, true) + 22.0).collect();
+            let total: f32 = widths.iter().sum::<f32>() + 4.0 * 2.0 + 64.0;
+            let (x, y) = (16.0, 12.0);
+            ui::slant(x - 2.0, y - 2.0, total + 4.0, 34.0, ui::INK, ui::INK);
+            ui::slant(x, y, total, 30.0, rgba(0x16234A, 0.97), rgba(0x16234A, 0.97));
+            let kw = ui::key_cap(c.label(Button::L1), x + 8.0, y + 15.0, 1.0);
+            let mut tx = x + 8.0 + kw + 6.0;
+            for (i, s) in tabs.iter().enumerate() {
+                let on = i == self.garage_tab;
+                if on {
+                    ui::slant(tx, y + 4.0, widths[i], 22.0, pal::GOLD, rgb(0xF5B800));
+                }
+                ui::text(
+                    s,
+                    tx + widths[i] * 0.5,
+                    y + 7.5,
+                    13.0,
+                    if on { ui::INK } else { pal::MUTED },
+                    true,
+                    Align::Center,
+                );
+                tx += widths[i] + 4.0;
+            }
+            ui::key_cap(c.label(Button::R1), tx + 4.0, y + 15.0, 1.0);
+            self.top_right_coins();
+        });
+
+        // Kart selector.
+        let owned = self.save.garage.len();
+        let idx = self
+            .save
+            .garage
+            .iter()
+            .position(|k| k.uid == self.save.active_uid)
+            .unwrap_or(0);
+        self.slide_in(0.08, 0.0, -80.0, || {
+            let name = if zh { &vdef.name_zh } else { &vdef.name };
+            let w = ui::measure(name, 16.0, true).max(150.0) + 40.0;
+            let x = 300.0 - w * 0.5;
+            let y = 54.0;
+            let fill = if kart.clunker { rgb(0x7F1D1D) } else { ui::INK };
+            ui::plate(x, y, w, 44.0, Plate::new(fill), self.time_s);
+            ui::slant(x - 1.0, y - 1.0, w + 2.0, 3.0, pal::GOLD, pal::GOLD);
+            ui::text(name, 300.0, y + 5.0, 16.0, pal::GOLD, true, Align::Center);
+            let life = if kart.clunker {
+                if zh {
+                    "报废车 · 极速 -20%".to_string()
+                } else {
+                    "CLUNKER · -20% top speed".to_string()
+                }
+            } else if zh {
+                format!(
+                    "{}/{} · 剩 {}/{} 场",
+                    idx + 1,
+                    owned,
+                    kart.remaining_races(),
+                    kart.max_races
+                )
+            } else {
+                format!(
+                    "{}/{} · {}/{} races left",
+                    idx + 1,
+                    owned,
+                    kart.remaining_races(),
+                    kart.max_races
+                )
+            };
+            ui::text(
+                &life,
+                300.0,
+                y + 26.0,
+                11.0,
+                if kart.near_expiry() || kart.clunker {
+                    pal::CORAL
+                } else {
+                    pal::MUTED
+                },
+                true,
+                Align::Center,
+            );
+            if owned > 1 && self.garage_tab != 1 {
+                let nudge = (self.time_s * 6.0).sin() * 2.5;
+                arrow(x - 18.0 - nudge, y + 22.0, -1.0, pal::GOLD);
+                arrow(x + w + 18.0 + nudge, y + 22.0, 1.0, pal::GOLD);
+            }
+        });
+
+        // Stats with the focused upgrade's gain.
+        let mut gain = base;
+        if self.garage_tab == 0 && !kart.clunker {
+            let slot = UpgradeSlot::ALL[self.garage_row.min(3)];
+            let lv = kart.upgrades.get(slot);
+            if lv < 4 {
+                let mut k2 = kart.clone();
+                k2.upgrades.set(slot, lv + 1);
+                let s2 = k2.computed(vdef);
+                gain = [s2.speed, s2.drift, s2.charge, s2.nitro];
+            }
+        }
+        self.slide_in(0.12, -260.0, 0.0, || {
+            let (x, y, w, h) = (18.0, 118.0, 160.0, 118.0);
+            ui::plate(x, y, w, h, Plate::dark(), self.time_s);
+            ui::text(
+                if zh { "属性" } else { "STATS" },
+                x + 12.0,
+                y + 8.0,
+                13.0,
+                pal::GOLD,
+                true,
+                Align::Left,
+            );
+            self.stat_rows(x + 12.0, y + 32.0, w - 24.0, base, gain, 20.0);
+            // Passive skill sticker.
+            let pdesc = if zh { &vdef.passive_desc_zh } else { &vdef.passive_desc };
+            let lines = ui::measure(pdesc, 10.5, true) > 280.0;
+            let ph = if lines { 52.0 } else { 36.0 };
+            ui::plate(
+                18.0,
+                388.0 - ph,
+                300.0,
+                ph,
+                Plate::new(rgba(0x16234A, 0.93)),
+                self.time_s,
+            );
+            ui::text(
+                if zh { "被动" } else { "PASSIVE" },
+                30.0,
+                392.0 - ph,
+                10.5,
+                pal::GOLD,
+                true,
+                Align::Left,
+            );
+            draw_wrapped(pdesc, 30.0, 406.0 - ph, 280.0, 10.5, pal::WHITE);
+        });
+
+        // Right column.
+        self.slide_in(0.1, 300.0, 0.0, || match self.garage_tab {
+            0 => self.draw_garage_tune(),
+            1 => self.draw_garage_style(),
+            _ => self.draw_garage_dealer(),
+        });
+
+        let mut hints = vec![(
+            c.label(Button::A),
+            match self.garage_tab {
+                0 => {
+                    if zh {
+                        "升级"
+                    } else {
+                        "Upgrade"
+                    }
+                }
+                1 => {
+                    if zh {
+                        "换上"
+                    } else {
+                        "Apply"
+                    }
+                }
+                _ => {
+                    if zh {
+                        "确定"
+                    } else {
+                        "OK"
+                    }
+                }
+            },
+        )];
+        if self.garage_tab != 2 {
+            hints.push((c.label(Button::Y), if zh { "试驾" } else { "Test" }));
+        }
+        hints.push((c.label(Button::B), if zh { "返回" } else { "Back" }));
+        ui::hint_bar(&hints);
+    }
+
+    fn draw_garage_tune(&self) {
+        let zh = self.zh();
+        let kart = self.save.active_kart();
+        let (x, w) = (436.0, 190.0);
+        let mut y = 108.0;
+        for (i, slot) in UpgradeSlot::ALL.iter().enumerate() {
+            let sel = i == self.garage_row;
+            let lv = kart.upgrades.get(*slot);
+            let h = if sel { 84.0 } else { 46.0 };
+            let fill = if sel { rgb(0x1F3A8A) } else { rgba(0x16234A, 0.94) };
+            let (px, py, pw, _ph) = ui::plate(x, y, w, h, Plate::new(fill).focus(self.focus(sel)), self.time_s);
+            ui::icon(slot_icon(*slot), px + 22.0, py + 22.0, 24.0, pal::GOLD);
+            ui::text(slot.label(zh), px + 42.0, py + 6.0, 13.5, pal::WHITE, true, Align::Left);
+            for k in 0..4u8 {
+                let c = if k < lv { pal::GOLD } else { rgba(0xFFFFFF, 0.16) };
+                ui::slant(px + 42.0 + k as f32 * 19.0, py + 28.0, 15.0, 6.0, c, c);
+            }
+            let lvs = if lv >= 4 { "MAX".to_string() } else { format!("LV.{lv}") };
+            ui::text(
+                &lvs,
+                px + pw - 12.0,
+                py + 8.0,
+                14.0,
+                if sel { pal::GOLD } else { pal::MUTED },
+                true,
+                Align::Right,
+            );
+            if sel {
+                let part = self
+                    .reg
+                    .part_for_slot(slot.registry_key(), (lv + 1).min(4))
+                    .map(|p| if zh { p.name_zh.as_str() } else { p.name.as_str() })
+                    .unwrap_or("");
+                ui::text(part, px + 12.0, py + 42.0, 11.0, pal::CYAN, true, Align::Left);
+                if kart.clunker {
+                    ui::text(
+                        if zh { "报废车不能改装" } else { "Clunker: locked" },
+                        px + 12.0,
+                        py + 60.0,
+                        12.0,
+                        pal::CORAL,
+                        true,
+                        Align::Left,
+                    );
+                } else if lv >= 4 {
+                    ui::text(
+                        if zh { "已经满级" } else { "Fully upgraded" },
+                        px + 12.0,
+                        py + 60.0,
+                        12.0,
+                        pal::EMERALD,
+                        true,
+                        Align::Left,
+                    );
+                } else {
+                    let cost = UPGRADE_COSTS[lv as usize];
+                    let afford = self.save.coins >= cost;
+                    let kw = ui::key_cap("A", px + 12.0, py + 67.0, 1.0);
+                    ui::text(
+                        if zh { "升级" } else { "Upgrade" },
+                        px + 18.0 + kw,
+                        py + 60.0,
+                        12.0,
+                        pal::WHITE,
+                        true,
+                        Align::Left,
+                    );
+                    ui::coin(px + pw - 70.0, py + 67.0, 6.5);
+                    ui::text(
+                        &fmt_coins(cost),
+                        px + pw - 60.0,
+                        py + 59.0,
+                        14.0,
+                        if afford { pal::GOLD } else { pal::CORAL },
+                        true,
+                        Align::Left,
+                    );
+                }
+            }
+            y += h + 10.0;
+        }
+    }
+
+    fn draw_garage_style(&self) {
+        let zh = self.zh();
+        let kart = self.save.active_kart();
+        let (x, w) = (436.0, 190.0);
+        let rows: [(&str, &[&str], u32, &str); 2] = [
+            (
+                if zh { "车身涂装" } else { "BODY PAINT" },
+                &PAINT_PALETTE,
+                PAINT_COST,
+                &kart.paint,
+            ),
+            (
+                if zh { "氮气尾焰" } else { "NITRO FLAME" },
+                &FLAME_PALETTE,
+                FLAME_COST,
+                &kart.flame,
+            ),
+        ];
+        let mut y = 108.0;
+        for (r, (title, pal_list, cost, cur)) in rows.iter().enumerate() {
+            let sel_row = r == self.garage_row;
+            let (px, py, pw, _) = ui::plate(
+                x,
+                y,
+                w,
+                76.0,
+                Plate::new(if sel_row { rgb(0x1F3A8A) } else { rgba(0x16234A, 0.94) }).focus(self.focus(sel_row) * 0.5),
+                self.time_s,
+            );
+            ui::text(title, px + 12.0, py + 6.0, 13.0, pal::WHITE, true, Align::Left);
+            ui::coin(px + pw - 46.0, py + 13.0, 5.5);
+            ui::text(
+                &cost.to_string(),
+                px + pw - 37.0,
+                py + 6.0,
+                12.0,
+                pal::GOLD,
+                true,
+                Align::Left,
+            );
+            let step = (pw - 24.0) / pal_list.len() as f32;
+            for (k, hex) in pal_list.iter().enumerate() {
+                let cx = px + 12.0 + step * (k as f32 + 0.5);
+                let cy = py + 48.0;
+                let focused = sel_row && k == self.garage_col;
+                let rr = if focused {
+                    11.0 + 1.5 * ui::ease_out_back(self.focus_t / 0.2)
+                } else {
+                    9.0
+                };
+                unsafe {
+                    if focused {
+                        ffi::DrawCircleV(Vector2 { x: cx, y: cy }, rr + 5.0, ui::INK);
+                        ffi::DrawCircleV(Vector2 { x: cx, y: cy }, rr + 3.0, pal::WHITE);
+                    }
+                    ffi::DrawCircleV(Vector2 { x: cx, y: cy }, rr + 1.5, ui::INK);
+                    ffi::DrawCircleV(Vector2 { x: cx, y: cy }, rr, parse_hex_color(hex));
+                }
+                if *cur == *hex {
+                    ui::text("✓", cx, cy - 7.0, 11.0, ui::INK, true, Align::Center);
+                }
+            }
+            y += 88.0;
+        }
+        // Status of the focused swatch.
+        let (hex, owned, eq) = if self.garage_row == 0 {
+            let h = PAINT_PALETTE[self.garage_col.min(PAINT_PALETTE.len() - 1)];
+            (h, kart.owned_paints.iter().any(|p| p == h), kart.paint == h)
+        } else {
+            let h = FLAME_PALETTE[self.garage_col.min(FLAME_PALETTE.len() - 1)];
+            (h, false, kart.flame == h)
+        };
+        let _ = hex;
+        let msg = if eq {
+            if zh {
+                "正在使用"
+            } else {
+                "Equipped"
+            }
+        } else if owned {
+            if zh {
+                "已拥有，按 A 换上"
+            } else {
+                "Owned: A to apply"
+            }
+        } else if zh {
+            "按 A 购买并换上"
+        } else {
+            "A to buy and apply"
+        };
+        ui::plate(x, y, w, 30.0, Plate::new(rgba(0x0E1730, 0.94)), self.time_s);
         ui::text(
-            if zh { &vdef.name_zh } else { &vdef.name },
-            28.0,
-            21.0,
-            16.5,
-            pal::GOLD,
+            msg,
+            x + w * 0.5,
+            y + 8.0,
+            12.0,
+            if eq { pal::EMERALD } else { pal::WHITE },
+            true,
+            Align::Center,
+        );
+    }
+
+    fn draw_garage_dealer(&self) {
+        let zh = self.zh();
+        let kart = self.save.active_kart();
+        let vdef = self.reg.vehicle(&kart.vehicle_id);
+        let (x, w) = (436.0, 190.0);
+        let mut y = 108.0;
+        for (i, vd) in self.reg.vehicles.iter().enumerate() {
+            let sel = i == self.garage_row;
+            let h = if sel { 70.0 } else { 44.0 };
+            let (px, py, pw, _) = ui::plate(
+                x,
+                y,
+                w,
+                h,
+                Plate::new(if sel { rgb(0x0F766E) } else { rgba(0x16234A, 0.94) }).focus(self.focus(sel)),
+                self.time_s,
+            );
+            ui::icon(Icon::Car, px + 20.0, py + 21.0, 22.0, pal::WHITE);
+            let nm = if zh { &vd.name_zh } else { &vd.name };
+            ui::text(nm, px + 38.0, py + 5.0, 12.5, pal::WHITE, true, Align::Left);
+            let have = self.save.garage.iter().filter(|k| k.vehicle_id == vd.id).count();
+            let sub = if have > 0 {
+                if zh {
+                    format!("已有 {have} 台")
+                } else {
+                    format!("Own {have}")
+                }
+            } else if zh {
+                "未拥有".into()
+            } else {
+                "Not owned".into()
+            };
+            ui::text(&sub, px + 38.0, py + 24.0, 10.5, pal::MUTED, true, Align::Left);
+            if vd.price == 0 {
+                ui::text(
+                    if zh { "免费" } else { "FREE" },
+                    px + pw - 12.0,
+                    py + 24.0,
+                    12.0,
+                    pal::EMERALD,
+                    true,
+                    Align::Right,
+                );
+            } else {
+                let ps = fmt_coins(vd.price);
+                let tw = ui::measure(&ps, 13.0, true);
+                ui::coin(px + pw - 22.0 - tw, py + 31.0, 5.5);
+                ui::text(
+                    &ps,
+                    px + pw - 12.0,
+                    py + 23.0,
+                    13.0,
+                    if self.save.coins >= vd.price {
+                        pal::GOLD
+                    } else {
+                        pal::CORAL
+                    },
+                    true,
+                    Align::Right,
+                );
+            }
+            if sel {
+                let kw = ui::key_cap("A", px + 12.0, py + 55.0, 1.0);
+                ui::text(
+                    if zh { "买一台新的" } else { "Buy a new one" },
+                    px + 18.0 + kw,
+                    py + 48.0,
+                    11.5,
+                    pal::WHITE,
+                    true,
+                    Align::Left,
+                );
+            }
+            y += h + 10.0;
+        }
+        let sel = self.garage_row == self.reg.vehicles.len();
+        let h = if sel { 70.0 } else { 44.0 };
+        let (px, py, pw, _) = ui::plate(
+            x,
+            y,
+            w,
+            h,
+            Plate::new(rgb(0xB91C1C)).focus(self.focus(sel)).dim(!sel),
+            self.time_s,
+        );
+        ui::icon(Icon::Scrap, px + 20.0, py + 21.0, 22.0, pal::WHITE);
+        ui::text(
+            if zh { "拆解当前车" } else { "Scrap this kart" },
+            px + 38.0,
+            py + 5.0,
+            12.5,
+            pal::WHITE,
             true,
             Align::Left,
         );
-        if kart.clunker {
-            ui::pill_tag(if zh { "⚠ 报废车 -20%速度" } else { "⚠ CLUNKER -20%" }, 28.0, 48.0, pal::CORAL, pal::CREAM);
-        } else {
-            let life_txt = if zh {
-                format!("巅峰状态 · 剩余 {}/{} 场", kart.remaining_races(), kart.max_races)
-            } else {
-                format!("PEAK · {}/{} races left", kart.remaining_races(), kart.max_races)
-            };
-            ui::pill_tag(
-                &life_txt,
-                28.0,
-                48.0,
-                if kart.near_expiry() { pal::AMBER } else { pal::EMERALD },
-                pal::NAVY,
-            );
-        }
-
-        // Bottom-left stat bars over turntable
-        ui::panel(16.0, 326.0, 296.0, 108.0, 0.86);
-        let stat_rows = [
-            (if zh { "极速 SPD" } else { "SPEED" }, stats.speed, pal::GOLD),
-            (if zh { "漂移 DRF" } else { "DRIFT" }, stats.drift, pal::CYAN),
-            (if zh { "集气 CHG" } else { "CHARGE" }, stats.charge, pal::EMERALD),
-            (if zh { "氮气 N2O" } else { "NITRO" }, stats.nitro, pal::CORAL),
-        ];
-        for (i, (lbl, val, col)) in stat_rows.iter().enumerate() {
-            let y = 338.0 + i as f32 * 23.0;
-            ui::text(lbl, 28.0, y, 12.0, pal::CREAM, true, Align::Left);
-            ui::bar(106.0, y + 3.0, 158.0, 11.0, *val as f32 / 100.0, *col);
-            ui::text(&format!("{val}"), 298.0, y, 12.5, *col, true, Align::Right);
-        }
-
-        // Right-hand Garage Workshop panel
-        ui::panel(324.0, 14.0, 300.0, 420.0, 0.92);
+        let val = kart.scrap_value(vdef);
         ui::text(
-            &format!("COINS  {}", self.save.coins),
-            610.0,
-            24.0,
-            15.0,
+            if zh { "回收金币" } else { "Get back" },
+            px + 38.0,
+            py + 24.0,
+            10.5,
+            rgba(0xFFFFFF, 0.8),
+            true,
+            Align::Left,
+        );
+        ui::coin(
+            px + pw - 22.0 - ui::measure(&format!("+{val}"), 13.0, true),
+            py + 31.0,
+            5.5,
+        );
+        ui::text(
+            &format!("+{val}"),
+            px + pw - 12.0,
+            py + 23.0,
+            13.0,
             pal::GOLD,
             true,
             Align::Right,
         );
-        ui::text(
-            if zh { "车库工坊" } else { "WORKSHOP" },
-            338.0,
-            24.0,
-            16.0,
-            pal::CREAM,
-            true,
-            Align::Left,
-        );
-
-        // 3 Tabs
-        let tabs = if zh { ["车库/买车", "四槽改装", "涂装/焰色"] } else { ["FLEET", "UPGRADES", "STYLE"] };
-        for (i, t) in tabs.iter().enumerate() {
-            let tx = 336.0 + i as f32 * 93.0;
-            let active = i == self.garage_tab;
-            ui::rrect(tx, 52.0, 88.0, 26.0, 7.0, if active { pal::GOLD } else { pal::SLATE });
-            ui::text(t, tx + 44.0, 58.0, 12.0, if active { pal::NAVY } else { pal::MUTED }, true, Align::Center);
-        }
-
-        match self.garage_tab {
-            0 => {
-                // Owned vehicles + Dealer shop + Scrap active button
-                let mut row = 0usize;
-                let mut y = 88.0;
-                ui::text(if zh { "我的车库" } else { "MY GARAGE" }, 338.0, y, 11.5, pal::CYAN, true, Align::Left);
-                y += 18.0;
-                for k in &self.save.garage {
-                    let vd = self.reg.vehicle(&k.vehicle_id);
-                    let sel = row == self.garage_row;
-                    let active = k.uid == self.save.active_uid;
-                    if sel {
-                        ui::panel_border(336.0, y, 276.0, 36.0, rgba(0x1D4ED8, 0.85), pal::GOLD);
-                    } else {
-                        ui::rrect(336.0, y, 276.0, 36.0, 7.0, rgba(0x1E293B, 0.78));
-                    }
-                    let nm = if zh { &vd.name_zh } else { &vd.name };
-                    ui::text(&format!("#{} {}", k.uid, nm), 346.0, y + 4.0, 12.5, pal::CREAM, true, Align::Left);
-                    let tag = if k.clunker {
-                        if zh { "报废车" } else { "CLUNKER" }.to_string()
-                    } else {
-                        format!("{}/{}", k.remaining_races(), k.max_races)
-                    };
-                    ui::text(&tag, 602.0, y + 5.0, 11.5, if k.clunker { pal::CORAL } else { pal::EMERALD }, true, Align::Right);
-                    if active {
-                        ui::text(if zh { "当前驾驶中" } else { "EQUIPPED" }, 346.0, y + 20.0, 10.5, pal::GOLD, false, Align::Left);
-                    }
-                    y += 41.0;
-                    row += 1;
-                }
-                y += 6.0;
-                ui::text(if zh { "购买新车 (全新巅峰)" } else { "BUY BRAND NEW" }, 338.0, y, 11.5, pal::GOLD, true, Align::Left);
-                y += 18.0;
-                for vd in &self.reg.vehicles {
-                    let sel = row == self.garage_row;
-                    if sel {
-                        ui::panel_border(336.0, y, 276.0, 38.0, rgba(0x047857, 0.85), pal::GOLD);
-                    } else {
-                        ui::rrect(336.0, y, 276.0, 38.0, 7.0, rgba(0x1E293B, 0.78));
-                    }
-                    let nm = if zh { &vd.name_zh } else { &vd.name };
-                    ui::text(nm, 346.0, y + 4.0, 12.5, pal::CREAM, true, Align::Left);
-                    let price_s = if vd.price == 0 {
-                        if zh { "免费领车" } else { "FREE" }.to_string()
-                    } else {
-                        format!("{} COINS", vd.price)
-                    };
-                    ui::text(&price_s, 602.0, y + 5.0, 12.0, pal::GOLD, true, Align::Right);
-                    ui::text(
-                        if zh { &vd.passive_desc_zh } else { &vd.passive_desc },
-                        346.0,
-                        y + 21.0,
-                        10.0,
-                        pal::MUTED,
-                        false,
-                        Align::Left,
-                    );
-                    y += 43.0;
-                    row += 1;
-                }
-                // Scrap active car button
-                let sel = row == self.garage_row;
-                let sval = kart.scrap_value(vdef);
-                if sel {
-                    ui::panel_border(336.0, y + 4.0, 276.0, 36.0, rgba(0xBE123C, 0.88), pal::GOLD);
+        if sel {
+            let note = if self.save.garage.len() < 2 {
+                if zh {
+                    "最后一台车不能拆"
                 } else {
-                    ui::rrect(336.0, y + 4.0, 276.0, 36.0, 7.0, rgba(0x4C1D24, 0.82));
+                    "Can't scrap your last kart"
                 }
-                let scrap_lbl = if zh {
-                    format!("报废当前车换金币 (+{sval} 币)")
-                } else {
-                    format!("SCRAP ACTIVE KART (+{sval} COINS)")
-                };
-                ui::text(&scrap_lbl, 474.0, y + 14.0, 12.5, pal::CREAM, true, Align::Center);
-            }
-            1 => {
-                // 4-Slot Upgrades
-                for (i, slot) in UpgradeSlot::ALL.iter().enumerate() {
-                    let y = 92.0 + i as f32 * 76.0;
-                    let lv = kart.upgrades.get(*slot);
-                    let sel = i == self.garage_row;
-                    if sel {
-                        ui::panel_border(336.0, y, 276.0, 68.0, rgba(0x1D4ED8, 0.86), pal::GOLD);
-                    } else {
-                        ui::rrect(336.0, y, 276.0, 68.0, 8.0, rgba(0x1E293B, 0.78));
-                    }
-                    ui::text(slot.label(zh), 348.0, y + 8.0, 14.0, pal::CREAM, true, Align::Left);
-                    ui::text(&format!("Lv.{lv} / 4"), 600.0, y + 8.0, 13.5, pal::GOLD, true, Align::Right);
-                    let part_name = self
-                        .reg
-                        .part_for_slot(slot.registry_key(), lv)
-                        .map(|p| if zh { p.name_zh.as_str() } else { p.name.as_str() })
-                        .unwrap_or("Stock");
-                    ui::text(part_name, 348.0, y + 29.0, 11.5, pal::CYAN, false, Align::Left);
-                    let cost_s = if kart.clunker {
-                        if zh { "报废车不可改装" } else { "CLUNKER LOCKED" }.into()
-                    } else if lv >= 4 {
-                        if zh { "已满级 MAX" } else { "MAX LEVEL" }.into()
-                    } else {
-                        format!("{} COINS -> Lv.{}", UPGRADE_COSTS[lv as usize], lv + 1)
-                    };
-                    ui::text(&cost_s, 348.0, y + 47.0, 11.5, pal::GOLD, true, Align::Left);
-                }
-            }
-            _ => {
-                // Paint & Flame Swatches
-                ui::text(
-                    &format!("{} ({} COINS)", if zh { "车身主涂装" } else { "BODY PAINT" }, PAINT_COST),
-                    338.0,
-                    90.0,
-                    12.5,
-                    pal::CYAN,
-                    true,
-                    Align::Left,
-                );
-                for (i, &hex) in PAINT_PALETTE.iter().enumerate() {
-                    let y = 112.0 + i as f32 * 26.0;
-                    let sel = i == self.garage_row;
-                    let owned = kart.owned_paints.iter().any(|p| p == hex);
-                    let eq = kart.paint == hex;
-                    if sel {
-                        ui::rrect(336.0, y, 276.0, 23.0, 6.0, rgba(0x1D4ED8, 0.8));
-                    }
-                    ui::rrect(342.0, y + 3.0, 28.0, 16.0, 4.0, parse_hex_color(hex));
-                    ui::text(hex, 380.0, y + 4.0, 12.0, pal::CREAM, true, Align::Left);
-                    let st = if eq {
-                        if zh { "使用中" } else { "ACTIVE" }
-                    } else if owned {
-                        if zh { "已拥有" } else { "OWNED" }
-                    } else {
-                        "300"
-                    };
-                    ui::text(st, 602.0, y + 4.0, 11.5, if eq { pal::GOLD } else { pal::MUTED }, true, Align::Right);
-                }
-                ui::text(
-                    &format!("{} ({} COINS)", if zh { "氮气尾焰色" } else { "NITRO FLAME" }, FLAME_COST),
-                    338.0,
-                    302.0,
-                    12.5,
-                    pal::GOLD,
-                    true,
-                    Align::Left,
-                );
-                for (i, &hex) in FLAME_PALETTE.iter().enumerate() {
-                    let row = PAINT_PALETTE.len() + i;
-                    let y = 322.0 + i as f32 * 22.0;
-                    let sel = row == self.garage_row;
-                    let eq = kart.flame == hex;
-                    if sel {
-                        ui::rrect(336.0, y, 276.0, 20.0, 6.0, rgba(0x1D4ED8, 0.8));
-                    }
-                    ui::rrect(342.0, y + 2.0, 28.0, 15.0, 4.0, parse_hex_color(hex));
-                    ui::text(hex, 380.0, y + 2.5, 11.5, pal::CREAM, true, Align::Left);
-                    ui::text(
-                        if eq { "ON" } else { "500" },
-                        602.0,
-                        y + 2.5,
-                        11.0,
-                        if eq { pal::GOLD } else { pal::MUTED },
-                        true,
-                        Align::Right,
-                    );
-                }
-            }
+            } else if zh {
+                "按 A 拆解"
+            } else {
+                "A to scrap"
+            };
+            ui::text(note, px + 12.0, py + 48.0, 11.5, pal::WHITE, true, Align::Left);
         }
-
-        ui::prompts(&[
-            (c.label(Button::A), if zh { "确认/购买" } else { "Apply/Buy" }),
-            ("◀▶", if zh { "切换页签" } else { "Tab" }),
-            ("L1/R1", if zh { "旋转视角" } else { "Spin" }),
-            (c.label(Button::B), if zh { "返回" } else { "Back" }),
-        ]);
     }
+
+    // -----------------------------------------------------------------
+    // License hall
+    // -----------------------------------------------------------------
 
     fn draw_license(&self, c: &Controls) {
         let zh = self.zh();
-        ui::panel(16.0, 14.0, 608.0, 420.0, 0.90);
-        ui::text(
-            if zh { "驾照考场 · 5 级晋升体系" } else { "LICENSE HALL · 5-TIER LADDER" },
-            30.0,
-            24.0,
-            19.0,
-            pal::GOLD,
-            true,
-            Align::Left,
-        );
-
-        // 5-Tier visual ladder bar
-        for (i, tier) in LicenseTier::ALL.iter().enumerate() {
-            let x = 28.0 + i as f32 * 118.0;
-            let unlocked = self.save.license >= *tier;
-            let fill = if unlocked { pal::GOLD } else { pal::SLATE };
-            ui::rrect(x, 56.0, 110.0, 38.0, 8.0, fill);
-            ui::text(
-                tier.code(),
-                x + 55.0,
-                61.0,
-                13.5,
-                if unlocked { pal::NAVY } else { pal::MUTED },
-                true,
-                Align::Center,
+        ui::rrect(0.0, 0.0, ui::W, ui::H, 0.0, rgba(0x0B1328, 0.42));
+        self.slide_in(0.0, 0.0, -50.0, || {
+            ui::ribbon(
+                if zh { "驾照考场" } else { "LICENSE HALL" },
+                20.0,
+                14.0,
+                rgb(0x16A866),
+                18.0,
+                self.time_s,
             );
-            ui::text(
-                tier.speed_class().label(),
-                x + 55.0,
-                78.0,
-                10.0,
-                if unlocked { pal::NAVY } else { pal::MUTED },
-                false,
-                Align::Center,
-            );
-        }
+            self.top_right_coins();
+        });
 
-        // Scrollable 11-exam window (shows 7 visible rows cleanly)
-        let vis = 7usize;
-        let start = self.license_sel.saturating_sub(3).min(LICENSE_EXAMS.len().saturating_sub(vis));
+        // Tier ladder.
+        self.slide_in(0.06, 0.0, -60.0, || {
+            let (y, h, w, notch) = (60.0, 38.0, 112.0, 12.0);
+            for (i, tier) in LicenseTier::ALL.iter().enumerate() {
+                let x = 20.0 + i as f32 * (w + 6.0);
+                let got = self.save.license >= *tier;
+                let cur = self.save.license == *tier;
+                let fill = if got { pal::GOLD } else { rgb(0x2A3555) };
+                if cur {
+                    let pulse = 0.5 + 0.5 * (self.time_s * 4.0).sin();
+                    chevron(
+                        x - 3.0,
+                        y - 3.0,
+                        w + 6.0,
+                        h + 6.0,
+                        notch,
+                        ui::with_alpha(pal::WHITE, 0.5 + 0.5 * pulse),
+                    );
+                }
+                chevron(x + 3.0, y + 3.0, w, h, notch, rgba(0x0B1328, 0.55));
+                chevron(x - 1.5, y - 1.5, w + 3.0, h + 3.0, notch, ui::INK);
+                chevron(x, y, w, h, notch, fill);
+                let fg = if got { ui::INK } else { pal::MUTED };
+                ui::text(tier.code(), x + w * 0.5 + 4.0, y + 4.0, 15.0, fg, true, Align::Center);
+                ui::text(
+                    tier.speed_class().label(),
+                    x + w * 0.5 + 4.0,
+                    y + 22.0,
+                    9.5,
+                    fg,
+                    true,
+                    Align::Center,
+                );
+            }
+        });
+
+        // Exams.
+        let vis = 6usize;
+        let n = LICENSE_EXAMS.len();
+        let start = self.license_sel.saturating_sub(2).min(n.saturating_sub(vis));
         for vi in 0..vis {
             let idx = start + vi;
-            if idx >= LICENSE_EXAMS.len() {
+            if idx >= n {
                 break;
             }
             let ex = &LICENSE_EXAMS[idx];
             let passed = self.save.passed_exams.contains(ex.id);
             let sel = idx == self.license_sel;
-            let y = 106.0 + vi as f32 * 45.0;
-            if sel {
-                ui::panel_border(28.0, y, 584.0, 39.0, rgba(0x1D4ED8, 0.88), pal::GOLD);
-            } else {
-                ui::rrect(28.0, y, 584.0, 39.0, 7.0, rgba(0x1E293B, 0.78));
-            }
-            ui::pill_tag(ex.tier.code(), 36.0, y + 9.0, if passed { pal::EMERALD } else { pal::AMBER }, pal::NAVY);
-            ui::text(
-                if zh { ex.title_zh } else { ex.title },
-                98.0,
-                y + 4.0,
-                13.5,
-                pal::CREAM,
-                true,
-                Align::Left,
-            );
-            ui::text(
-                if zh { ex.goal_zh } else { ex.goal },
-                98.0,
-                y + 21.0,
-                11.0,
-                pal::MUTED,
-                false,
-                Align::Left,
-            );
-            let badge = if passed {
-                if zh { "✓ 已通过" } else { "✓ PASSED" }
-            } else {
-                if zh { "开始考试" } else { "ATTEMPT" }
-            };
-            ui::text(
-                badge,
-                598.0,
-                y + 11.0,
-                12.5,
-                if passed { pal::EMERALD } else { pal::GOLD },
-                true,
-                Align::Right,
+            let y = 112.0 + vi as f32 * 52.0;
+            self.slide_in(0.1 + vi as f32 * 0.04, -560.0, 0.0, || {
+                let fill = if sel { rgb(0x1F3A8A) } else { rgba(0x16234A, 0.94) };
+                let (px, py, pw, ph) = ui::plate(
+                    24.0,
+                    y,
+                    520.0,
+                    44.0,
+                    Plate::new(fill).focus(self.focus(sel)),
+                    self.time_s,
+                );
+                let col = if passed { pal::EMERALD } else { pal::AMBER };
+                unsafe {
+                    ffi::DrawCircleV(
+                        Vector2 {
+                            x: px + 26.0,
+                            y: py + ph * 0.5,
+                        },
+                        16.0,
+                        ui::INK,
+                    );
+                    ffi::DrawCircleV(
+                        Vector2 {
+                            x: px + 26.0,
+                            y: py + ph * 0.5,
+                        },
+                        14.0,
+                        col,
+                    );
+                }
+                let code = ex.tier.code();
+                ui::text(
+                    code,
+                    px + 26.0,
+                    py + ph * 0.5 - 6.5,
+                    if code.len() > 2 { 9.5 } else { 12.5 },
+                    ui::INK,
+                    true,
+                    Align::Center,
+                );
+                ui::text(
+                    if zh { ex.title_zh } else { ex.title },
+                    px + 52.0,
+                    py + 5.0,
+                    14.0,
+                    pal::WHITE,
+                    true,
+                    Align::Left,
+                );
+                ui::text(
+                    if zh { ex.goal_zh } else { ex.goal },
+                    px + 52.0,
+                    py + 25.0,
+                    10.5,
+                    pal::MUTED,
+                    true,
+                    Align::Left,
+                );
+                if passed {
+                    stamp(px + pw - 40.0, py + ph * 0.5, 17.0, -14.0, zh, 1.0);
+                } else if sel {
+                    let kw = ui::key_cap("A", px + pw - 74.0, py + ph * 0.5, 1.0);
+                    ui::text(
+                        if zh { "考试" } else { "Go" },
+                        px + pw - 70.0 + kw,
+                        py + ph * 0.5 - 7.0,
+                        12.0,
+                        pal::GOLD,
+                        true,
+                        Align::Left,
+                    );
+                }
+            });
+        }
+        // Scroll pips.
+        for k in 0..n {
+            let on = k >= start && k < start + vis;
+            let cy = 116.0 + k as f32 * (300.0 / n as f32);
+            ui::rrect(
+                560.0,
+                cy,
+                6.0,
+                300.0 / n as f32 - 3.0,
+                3.0,
+                if on { pal::GOLD } else { rgba(0xFFFFFF, 0.2) },
             );
         }
 
-        ui::prompts(&[
-            (c.label(Button::A), if zh { "进入考核" } else { "Start Exam" }),
+        ui::hint_bar(&[
+            (c.label(Button::A), if zh { "开始考试" } else { "Take exam" }),
             (c.label(Button::B), if zh { "返回" } else { "Back" }),
         ]);
     }
+
+    // -----------------------------------------------------------------
+    // Race HUD
+    // -----------------------------------------------------------------
 
     fn draw_race_hud(&self, c: &Controls) {
         let Some(sim) = &self.sim else { return };
@@ -1079,7 +2197,6 @@ impl App {
         let p = sim.player();
         let eff = sim.effective_mode();
 
-        // Anime radial boost speedlines whenever Nitro / Double-Boost / DRS is firing!
         let boost_lvl = if p.nitro_active_t > 0.0 || p.drs_active {
             1.0
         } else if p.mini_boost_t > 0.0 || p.pad_boost_t > 0.0 {
@@ -1088,155 +2205,386 @@ impl App {
             0.0
         };
         if boost_lvl > 0.0 {
-            ui::draw_speedlines(boost_lvl, self.time_s, if p.nitro_active_t > 0.0 { pal::CYAN } else { pal::GOLD });
+            ui::draw_speedlines(
+                boost_lvl,
+                self.time_s,
+                if p.nitro_active_t > 0.0 { pal::CYAN } else { pal::GOLD },
+            );
         }
 
-        // Clean, zero-clutter PopKart Top-Left Rank & Lap HUD!
+        // Top left: place or timer, then lap / time / split plates.
+        let mut y = 14.0;
         if eff == RaceMode::CheckpointRush {
-            let tcol = if sim.rush_timer_s < 6.0 { pal::CORAL } else { pal::GOLD };
-            ui::text_outline(&format!("{:.1}s", sim.rush_timer_s), 20.0, 12.0, 34.0, tcol, Align::Left);
-            ui::pill_tag(&format!("HOT GATE #{}", sim.rush_gates), 20.0, 52.0, pal::EMERALD, pal::INK);
+            let low = sim.rush_timer_s < 6.0;
+            let pulse = if low {
+                1.0 + 0.08 * (self.time_s * 10.0).sin().abs()
+            } else {
+                1.0
+            };
+            scaled(18.0, 30.0, pulse, || {
+                ui::text_outline(
+                    &format!("{:.1}", sim.rush_timer_s.max(0.0)),
+                    18.0,
+                    4.0,
+                    44.0,
+                    if low { pal::CORAL } else { pal::GOLD },
+                    Align::Left,
+                );
+            });
+            y = 62.0;
+            info_plate(
+                18.0,
+                y,
+                &if zh {
+                    format!("卡点门 {}", sim.rush_gates)
+                } else {
+                    format!("GATES {}", sim.rush_gates)
+                },
+                pal::EMERALD,
+                ui::INK,
+            );
+            y += 30.0;
         } else {
             if sim.active_racer_count() > 1 {
                 let place = sim.player_place();
-                let ord = match place {
-                    1 => "1st",
-                    2 => "2nd",
-                    3 => "3rd",
-                    _ => "4th",
+                let suffix = match place {
+                    1 => "ST",
+                    2 => "ND",
+                    3 => "RD",
+                    _ => "TH",
                 };
-                ui::text_outline(ord, 20.0, 10.0, 38.0, if place == 1 { pal::GOLD } else { pal::WHITE }, Align::Left);
-                ui::text_outline(&format!("/ {}", sim.active_racer_count()), 94.0, 26.0, 17.0, pal::MUTED, Align::Left);
+                let col = if place == 1 { pal::GOLD } else { pal::WHITE };
+                let w = ui::text_outline(&place.to_string(), 18.0, 0.0, 54.0, col, Align::Left);
+                ui::text_outline(suffix, 22.0 + w, 6.0, 20.0, col, Align::Left);
+                ui::text_outline(
+                    &format!("/{}", sim.active_racer_count()),
+                    24.0 + w,
+                    30.0,
+                    18.0,
+                    pal::WHITE,
+                    Align::Left,
+                );
+                y = 66.0;
             }
-            let lap_y = if sim.active_racer_count() > 1 { 54.0 } else { 14.0 };
-            let lap_s = if eff == RaceMode::DriftLab {
-                if zh { "自由漂移练习场".into() } else { "FREE DRIFT LAB".into() }
+            if eff == RaceMode::DriftLab {
+                info_plate(
+                    18.0,
+                    y,
+                    if zh { "自由漂移练习场" } else { "FREE DRIFT LAB" },
+                    rgb(0x8B5CF6),
+                    pal::WHITE,
+                );
+                y += 30.0;
             } else if eff == RaceMode::CityF1GP && sim.f1_phase == F1Phase::Qualifying {
-                if zh { "F1 Q1 排位飞驰圈".into() } else { "F1 Q1 QUALIFYING".into() }
+                info_plate(
+                    18.0,
+                    y,
+                    if zh { "排位飞驰圈" } else { "QUALIFYING LAP" },
+                    pal::RED,
+                    pal::WHITE,
+                );
+                y += 30.0;
             } else {
-                format!("LAP {}/{}  ·  {}", p.lap.min(sim.total_laps), sim.total_laps, format_time_ms((sim.race_time_s * 1000.0) as u32))
-            };
-            let lw = ui::measure(&lap_s, 13.0, true) + 22.0;
-            ui::rrect(18.0, lap_y, lw, 24.0, 12.0, rgba(0x131D36, 0.80));
-            ui::text(&lap_s, 29.0, lap_y + 4.5, 13.0, pal::WHITE, true, Align::Left);
+                info_plate(
+                    18.0,
+                    y,
+                    &format!("LAP {}/{}", p.lap.clamp(1, sim.total_laps), sim.total_laps),
+                    rgba(0x16234A, 0.95),
+                    pal::WHITE,
+                );
+                y += 30.0;
+            }
+            if eff != RaceMode::DriftLab {
+                info_plate(
+                    18.0,
+                    y,
+                    &format_time_ms((sim.race_time_s * 1000.0) as u32),
+                    rgba(0x16234A, 0.95),
+                    pal::WHITE,
+                );
+                y += 30.0;
+            }
+            if let Some((k, ms, delta, t)) = sim.split {
+                let a = (t / 0.25).clamp(0.0, 1.0);
+                let (txt, fill) = match delta {
+                    Some(d) if d <= 0 => (format!("S{k}  -{:.2}", -d as f32 / 1000.0), pal::EMERALD),
+                    Some(d) => (format!("S{k}  +{:.2}", d as f32 / 1000.0), pal::CORAL),
+                    None => (format!("S{k}  {:.2}", ms as f32 / 1000.0), rgb(0x1E8FF0)),
+                };
+                let k2 = ui::ease_out_back(((3.0 - t) / 0.25).clamp(0.0, 1.0));
+                unsafe {
+                    ffi::rlPushMatrix();
+                    ffi::rlTranslatef(-160.0 * (1.0 - k2), 0.0, 0.0);
+                }
+                info_plate(18.0, y, &txt, ui::with_alpha(fill, a), ui::with_alpha(ui::INK, a));
+                unsafe { ffi::rlPopMatrix() };
+                y += 30.0;
+            }
         }
 
-        // Clunker or Tofu Water Cup badge
-        let badge_y = if eff == RaceMode::CheckpointRush || sim.active_racer_count() > 1 { 84.0 } else { 46.0 };
+        // Kart condition plates.
         if p.clunker {
-            ui::pill_tag(if zh { "⚠ 报废车 -20%" } else { "⚠ CLUNKER -20%" }, 18.0, badge_y, pal::CORAL, pal::WHITE);
+            info_plate(
+                18.0,
+                y,
+                if zh { "报废车 -20%" } else { "CLUNKER -20%" },
+                pal::CORAL,
+                pal::WHITE,
+            );
+            y += 30.0;
         } else if p.vehicle_def.passive == "tofu_water_cup" {
-            ui::rrect(18.0, badge_y, 172.0, 22.0, 11.0, rgba(0x131D36, 0.80));
-            ui::text(if zh { "水杯" } else { "WATER" }, 28.0, badge_y + 4.0, 11.5, pal::CYAN, true, Align::Left);
-            ui::bar(72.0, badge_y + 6.5, 108.0, 9.0, p.water_level, pal::SKY);
-        }
-
-        // City F1 GP compact Tire / Pit / DRS badge
-        if eff == RaceMode::CityF1GP {
-            ui::panel(18.0, 112.0, 178.0, 62.0, 0.82);
+            ui::plate(18.0, y, 150.0, 24.0, Plate::new(rgba(0x16234A, 0.95)), self.time_s);
             ui::text(
-                &format!("TIRE {:.0}%   PIT {}/1", p.tire_wear * 100.0, p.pit_stops_done),
-                28.0,
-                119.0,
-                12.0,
-                if p.tire_wear < 0.35 { pal::CORAL } else { pal::EMERALD },
+                if zh { "水杯" } else { "WATER" },
+                30.0,
+                y + 5.0,
+                11.5,
+                pal::CYAN,
                 true,
                 Align::Left,
             );
-            ui::bar(28.0, 137.0, 158.0, 8.0, p.tire_wear, if p.tire_wear < 0.35 { pal::CORAL } else { pal::EMERALD });
-            let drs_txt = if p.drs_active {
-                "DRS OPEN +14%"
-            } else if p.drs_available {
-                "DRS READY [X/R1]"
+            ui::seg_bar(72.0, y + 8.0, 84.0, 8.0, p.water_level, pal::SKY, 0.0, self.time_s);
+            y += 30.0;
+        }
+        if eff == RaceMode::CityF1GP {
+            let tire_col = if p.tire_wear < 0.35 { pal::CORAL } else { pal::EMERALD };
+            ui::plate(18.0, y, 170.0, 54.0, Plate::new(rgba(0x16234A, 0.95)), self.time_s);
+            ui::text(
+                &if zh {
+                    format!("轮胎 {:.0}%  进站 {}/1", p.tire_wear * 100.0, p.pit_stops_done)
+                } else {
+                    format!("TIRE {:.0}%  PIT {}/1", p.tire_wear * 100.0, p.pit_stops_done)
+                },
+                30.0,
+                y + 5.0,
+                11.5,
+                tire_col,
+                true,
+                Align::Left,
+            );
+            ui::seg_bar(30.0, y + 22.0, 146.0, 8.0, p.tire_wear, tire_col, 0.0, self.time_s);
+            let drs = if p.drs_active {
+                if zh {
+                    "DRS 已打开"
+                } else {
+                    "DRS OPEN"
+                }
+            } else if zh {
+                "DRS 区内距前车 1 秒自动打开"
             } else {
-                "DRS STANDBY"
+                "DRS: auto within 1 s"
             };
             ui::text(
-                drs_txt,
-                28.0,
-                151.0,
-                11.5,
-                if p.drs_active || p.drs_available { pal::CYAN } else { pal::MUTED },
+                drs,
+                30.0,
+                y + 35.0,
+                10.5,
+                if p.drs_active { pal::CYAN } else { pal::MUTED },
                 true,
                 Align::Left,
             );
         }
-
-        // Drift Lab Live Telemetry widget (bottom-left)
         if eff == RaceMode::DriftLab {
-            ui::panel(16.0, 356.0, 224.0, 108.0, 0.84);
+            let ty = y + 4.0;
+            ui::plate(18.0, ty, 206.0, 82.0, Plate::new(rgba(0x16234A, 0.95)), self.time_s);
+            let deg = p.slip_angle.to_degrees().abs();
             ui::text(
-                if zh { "漂移遥测 TELEMETRY" } else { "DRIFT TELEMETRY" },
-                26.0,
-                364.0,
+                &if zh {
+                    format!("侧滑角 {deg:4.1}°")
+                } else {
+                    format!("SLIP {deg:4.1}°")
+                },
+                30.0,
+                ty + 6.0,
+                12.5,
+                pal::CYAN,
+                true,
+                Align::Left,
+            );
+            let counts = if zh {
+                format!(
+                    "小喷 {} · 双喷 {} · 断位 {} · 拖漂 {}",
+                    p.mini_count, p.double_count, p.cut_count, p.drag_count
+                )
+            } else {
+                format!(
+                    "Mini {} · Dbl {} · Cut {} · Drag {}",
+                    p.mini_count, p.double_count, p.cut_count, p.drag_count
+                )
+            };
+            ui::text(&counts, 30.0, ty + 26.0, 10.5, pal::WHITE, true, Align::Left);
+            let open = p.mini_window > 0.0 || p.double_window > 0.0;
+            let hint = if p.mini_window > 0.0 {
+                if zh {
+                    "松开油门再点：小喷！"
+                } else {
+                    "Release, tap gas: MINI!"
+                }
+            } else if p.double_window > 0.0 {
+                if zh {
+                    "再点一次油门：双喷！"
+                } else {
+                    "Tap gas again: DOUBLE!"
+                }
+            } else if zh {
+                "R1 漂移 · L1 氮气"
+            } else {
+                "R1 drift · L1 nitro"
+            };
+            ui::text(
+                hint,
+                30.0,
+                ty + 44.0,
+                11.0,
+                if open { pal::GOLD } else { pal::MUTED },
+                true,
+                Align::Left,
+            );
+            ui::seg_bar(
+                30.0,
+                ty + 64.0,
+                182.0,
+                7.0,
+                (p.mini_window / 0.40).max(p.double_window / 0.85),
+                pal::GOLD,
+                0.0,
+                self.time_s,
+            );
+        }
+
+        // Top right: minimap and coins, then the next-turn sign.
+        self.draw_minimap(sim);
+        ui::coin_chip(626.0, 116.0, &format!("+{}", p.coins_collected), 13.0);
+        if let Some((dir, deg, dist)) = next_turn(sim) {
+            let hairpin = deg > 140.0;
+            let pulse = (self.time_s * 5.0).sin().abs();
+            ui::turn_sign(588.0, 190.0, 24.0, dir, hairpin, pulse);
+            let label = if hairpin {
+                if zh {
+                    "发卡弯".to_string()
+                } else {
+                    "HAIRPIN".to_string()
+                }
+            } else if zh {
+                format!(
+                    "{} {:.0}°",
+                    if dir < 0.0 { "左弯" } else { "右弯" },
+                    (deg / 15.0).round() * 15.0
+                )
+            } else {
+                format!(
+                    "{} {:.0}°",
+                    if dir < 0.0 { "LEFT" } else { "RIGHT" },
+                    (deg / 15.0).round() * 15.0
+                )
+            };
+            ui::text_shadow(&label, 588.0, 222.0, 13.0, pal::WHITE, true, Align::Center);
+            ui::text_shadow(
+                &format!("{:.0} m", dist),
+                588.0,
+                238.0,
                 12.0,
                 pal::GOLD,
                 true,
-                Align::Left,
-            );
-            let deg = p.slip_angle.to_degrees().abs();
-            ui::text(&format!("SLIP: {deg:4.1}°"), 26.0, 384.0, 12.5, pal::CYAN, true, Align::Left);
-            ui::text(
-                &format!("MINI {} · DBL {} · CUT {} · DRAG {}", p.mini_count, p.double_count, p.cut_count, p.drag_count),
-                26.0,
-                404.0,
-                11.0,
-                pal::WHITE,
-                false,
-                Align::Left,
-            );
-            let win_label = if p.mini_window > 0.0 {
-                if zh { "⚡ 小喷触发中!" } else { "⚡ MINI-BOOST!" }
-            } else if p.double_window > 0.0 {
-                if zh { "⚡⚡ 点按油门双喷!" } else { "⚡⚡ TAP GAS: DOUBLE!" }
-            } else {
-                if zh { "L1/B 漂移 · R1/X 氮气" } else { "L1/B Drift · R1/X Nitro" }
-            };
-            ui::text(win_label, 26.0, 424.0, 11.5, if p.mini_window > 0.0 || p.double_window > 0.0 { pal::GOLD } else { pal::MUTED }, true, Align::Left);
-            ui::bar(26.0, 444.0, 204.0, 8.0, (p.mini_window / 0.40).max(p.double_window / 0.85), pal::GOLD);
-        }
-
-        // Top-Right Vector Minimap + Coins
-        self.draw_minimap(sim);
-
-        // Center-Top Countdown, Technique Popups, and Pit/Knockout Banners
-        if sim.countdown_t > 0.0 {
-            let n = sim.countdown_t.ceil() as i32;
-            ui::text_outline(&format!("{n}"), ui::W * 0.5, 120.0, 72.0, pal::GOLD, Align::Center);
-            ui::text_outline(
-                if zh { "绿灯瞬间按油门触发起步超级喷!" } else { "TAP GAS ON GO FOR SUPER LAUNCH!" },
-                ui::W * 0.5,
-                205.0,
-                14.5,
-                pal::WHITE,
                 Align::Center,
             );
-        } else if let Some((ref msg, _)) = sim.banner {
-            let w = ui::measure(msg, 14.0, true) + 28.0;
-            ui::rrect((ui::W - w) * 0.5, 86.0, w, 28.0, 14.0, rgba(0x131D36, 0.86));
-            ui::text(msg, ui::W * 0.5, 92.0, 14.0, pal::GOLD, true, Align::Center);
         }
 
-        if let Some((tech, lt)) = p.last_tech {
-            let y = 122.0 - (1.8 - lt).min(0.3) * 14.0;
-            ui::text_outline(tech.label(zh), ui::W * 0.5, y, 24.0, pal::GOLD, Align::Center);
+        // Centre: countdown, then one message at a time.
+        if sim.countdown_t > 0.0 {
+            let n = sim.countdown_t.ceil();
+            let since = n - sim.countdown_t;
+            let s = 1.7 - 0.7 * ui::ease_out_back((1.0 - since) / 0.3);
+            scaled(ui::W * 0.5, 160.0, s, || {
+                ui::text_outline(
+                    &format!("{}", n as i32),
+                    ui::W * 0.5,
+                    120.0,
+                    80.0,
+                    pal::GOLD,
+                    Align::Center,
+                );
+            });
+            let hint = if zh {
+                "绿灯瞬间按油门：起步喷！"
+            } else {
+                "Hit the gas on GO for a launch boost!"
+            };
+            let w = ui::measure(hint, 13.0, true) + 34.0;
+            ui::plate(
+                (ui::W - w) * 0.5,
+                222.0,
+                w,
+                28.0,
+                Plate::new(rgba(0x16234A, 0.95)),
+                self.time_s,
+            );
+            ui::text(hint, ui::W * 0.5, 229.0, 13.0, pal::WHITE, true, Align::Center);
+        } else if let Some((m, t)) = &self.hud_cur {
+            if m.big {
+                let s = 0.35 + 0.65 * ui::ease_out_back(*t / 0.22);
+                let a = 1.0 - ui::phase(*t, 0.75, 0.2);
+                scaled(ui::W * 0.5, 148.0, s, || {
+                    ui::text_outline(
+                        &m.text,
+                        ui::W * 0.5,
+                        132.0,
+                        28.0,
+                        ui::with_alpha(m.color, a),
+                        Align::Center,
+                    );
+                });
+            } else {
+                let k = ui::ease_out_back(*t / 0.25);
+                let a = 1.0 - ui::phase(*t, 1.35, 0.25);
+                let w = ui::measure(&m.text, 13.5, true) + 34.0;
+                let x = (ui::W - w) * 0.5 + (1.0 - k) * 300.0;
+                ui::plate(
+                    x,
+                    92.0,
+                    w,
+                    28.0,
+                    Plate::new(ui::with_alpha(rgb(0x16234A), a)),
+                    self.time_s,
+                );
+                ui::slant(
+                    x,
+                    92.0,
+                    6.0,
+                    28.0,
+                    ui::with_alpha(m.color, a),
+                    ui::with_alpha(m.color, a),
+                );
+                ui::text(
+                    &m.text,
+                    x + w * 0.5,
+                    98.0,
+                    13.5,
+                    ui::with_alpha(m.color, a),
+                    true,
+                    Align::Center,
+                );
+            }
         }
 
-        // Classic PopKart Bottom-Center N2O Charge Bar + 2 Glowing Bottles!
-        let nx = 216.0;
-        let ny = 434.0;
+        // Bottom left: N2O bottles + charge.
         for b in 0..2u8 {
-            let bx = nx - 58.0 + b as f32 * 28.0;
-            let filled = p.nitro_bottles > b;
-            ui::panel_border(bx, ny - 10.0, 24.0, 34.0, if filled { pal::CYAN } else { rgba(0x1E293B, 0.72) }, if filled { pal::WHITE } else { rgba(0xFFFFFF, 0.25) });
-            ui::text("N2", bx + 12.0, ny + 1.0, 10.5, if filled { pal::INK } else { pal::MUTED }, true, Align::Center);
+            ui::bottle(
+                20.0 + b as f32 * 30.0,
+                412.0,
+                22.0,
+                46.0,
+                p.nitro_bottles > b,
+                self.time_s,
+            );
         }
-        ui::rrect(nx + 4.0, ny - 6.0, 206.0, 26.0, 13.0, rgba(0x131D36, 0.80));
-        ui::text("N2O", nx + 14.0, ny, 12.0, pal::CYAN, true, Align::Left);
-        ui::bar(nx + 48.0, ny + 1.0, 152.0, 12.0, p.nitro_gauge, if p.nitro_active_t > 0.0 { pal::GOLD } else { pal::CYAN });
+        ui::text_shadow("N2O", 86.0, 414.0, 13.0, pal::CYAN, true, Align::Left);
+        let gauge_col = if p.nitro_active_t > 0.0 { pal::GOLD } else { pal::CYAN };
+        ui::slant(84.0, 436.0, 160.0, 16.0, ui::INK, ui::INK);
+        ui::seg_bar(88.0, 439.0, 152.0, 10.0, p.nitro_gauge, gauge_col, 0.0, self.time_s);
 
-        // Bottom-Right Bold Outlined Arcade Speedometer (zero heavy box!)
-        let kmh = p.kmh(sim.class).round() as u32;
+        // Bottom right: speed ring.
+        let kmh = p.kmh(sim.class).round().max(0.0) as u32;
         let spd_col = if p.nitro_active_t > 0.0 {
             pal::CYAN
         } else if p.mini_boost_t > 0.0 {
@@ -1244,42 +2592,88 @@ impl App {
         } else {
             pal::WHITE
         };
-        ui::text_outline(&format!("{kmh:3}"), 580.0, 412.0, 42.0, spd_col, Align::Right);
-        ui::text_outline("km/h", 584.0, 434.0, 14.0, pal::GOLD, Align::Left);
-        ui::bar(494.0, 456.0, 130.0, 7.0, (kmh as f32 / 270.0).clamp(0.0, 1.0), spd_col);
+        ui::speed_ring(566.0, 410.0, 44.0, 54.0, kmh as f32 / 320.0);
+        ui::text_outline(&format!("{kmh}"), 566.0, 388.0, 34.0, spd_col, Align::Center);
+        ui::text_shadow("km/h", 566.0, 428.0, 11.0, pal::CYAN, true, Align::Center);
 
-        // Pause Overlay
         if let Some(sel) = self.pause_sel {
-            ui::rrect(0.0, 0.0, ui::W, ui::H, 0.0, rgba(0x020617, 0.65));
-            ui::panel_border(180.0, 124.0, 280.0, 232.0, pal::CARD, pal::GOLD);
-            ui::text(if zh { "游戏暂停" } else { "PAUSED" }, 320.0, 140.0, 22.0, pal::GOLD, true, Align::Center);
-            let assist_s = if zh {
-                format!("新手自动小喷: {}", if self.save.novice_boost_assist { "开" } else { "关" })
-            } else {
-                format!("Auto Mini-Boost: {}", if self.save.novice_boost_assist { "ON" } else { "OFF" })
-            };
-            let opts = [
-                if zh { "继续比赛".into() } else { "Resume".into() },
-                assist_s,
-                if zh { "重新发车".into() } else { "Restart".into() },
-                if zh { "返回主菜单".into() } else { "Quit to Title".into() },
-            ];
-            for (i, o) in opts.iter().enumerate() {
-                let y = 180.0 + i as f32 * 40.0;
-                let s = i == sel;
-                ui::rrect(204.0, y, 232.0, 32.0, 8.0, if s { pal::GOLD } else { pal::SLATE });
-                ui::text(o, 320.0, y + 8.0, 14.0, if s { pal::NAVY } else { pal::CREAM }, true, Align::Center);
-            }
-            ui::prompts(&[(c.label(Button::A), if zh { "确认" } else { "Select" })]);
+            self.draw_pause(c, sel);
         }
     }
 
+    fn draw_pause(&self, c: &Controls, sel: usize) {
+        let zh = self.zh();
+        ui::rrect(0.0, 0.0, ui::W, ui::H, 0.0, rgba(0x020617, 0.62));
+        ui::plate(186.0, 96.0, 268.0, 300.0, Plate::dark(), self.time_s);
+        ui::ribbon(
+            if zh { "暂停" } else { "PAUSED" },
+            170.0,
+            76.0,
+            pal::RED,
+            18.0,
+            self.time_s,
+        );
+        let opts = [
+            if zh {
+                "继续比赛".to_string()
+            } else {
+                "Resume".to_string()
+            },
+            if zh {
+                "重新开始".to_string()
+            } else {
+                "Restart".to_string()
+            },
+            if zh {
+                format!(
+                    "新手单喷辅助：{}",
+                    if self.save.novice_boost_assist { "开" } else { "关" }
+                )
+            } else {
+                format!(
+                    "Mini-boost assist: {}",
+                    if self.save.novice_boost_assist { "ON" } else { "OFF" }
+                )
+            },
+            if zh {
+                "语言：简体中文".to_string()
+            } else {
+                "Language: English".to_string()
+            },
+            if zh {
+                "退出到大厅".to_string()
+            } else {
+                "Quit to lobby".to_string()
+            },
+        ];
+        for (i, o) in opts.iter().enumerate() {
+            let on = i == sel;
+            let fill = if i == 4 {
+                rgb(0xB91C1C)
+            } else if on {
+                rgb(0x1E8FF0)
+            } else {
+                rgb(0x2A3555)
+            };
+            let (px, py, pw, _) = ui::plate(
+                210.0,
+                126.0 + i as f32 * 50.0,
+                220.0,
+                38.0,
+                Plate::new(fill).focus(self.focus(on)).dim(!on),
+                self.time_s,
+            );
+            ui::text(o, px + pw * 0.5, py + 11.0, 14.0, pal::WHITE, true, Align::Center);
+        }
+        ui::hint_bar(&[
+            (c.label(Button::A), if zh { "确定" } else { "OK" }),
+            (c.label(Button::B), if zh { "继续" } else { "Resume" }),
+        ]);
+    }
+
     fn draw_minimap(&self, sim: &RaceSession) {
-        let mx = 526.0;
-        let my = 12.0;
-        let mw = 100.0;
-        let mh = 96.0;
-        ui::panel(mx, my, mw, mh, 0.80);
+        let (mx, my, mw, mh) = (520.0, 10.0, 106.0, 98.0);
+        ui::plate(mx, my, mw, mh, Plate::new(rgba(0x16234A, 0.9)), self.time_s);
 
         let mut min_x = f32::MAX;
         let mut max_x = f32::MIN;
@@ -1292,21 +2686,25 @@ impl App {
             max_z = max_z.max(seg.pos.z);
         }
         let span = (max_x - min_x).max(max_z - min_z).max(10.0);
-        let pad = 12.0;
-        let sc = (mw - pad * 2.0) / span;
+        let pad = 14.0;
+        let sc = (mh - pad * 2.0) / span;
         let ox = mx + mw * 0.5 - (min_x + max_x) * 0.5 * sc;
         let oy = my + mh * 0.5 - (min_z + max_z) * 0.5 * sc;
-
-        let map_pt = |x: f32, z: f32| ffi::Vector2 { x: ox + x * sc, y: oy + z * sc };
+        let map_pt = |x: f32, z: f32| Vector2 {
+            x: ox + x * sc,
+            y: oy + z * sc,
+        };
         let step = 4usize;
         let n = sim.track.segs.len();
         unsafe {
-            let mut i = 0;
-            while i < n {
-                let a = sim.track.segs[i].pos;
-                let b = sim.track.segs[(i + step) % n].pos;
-                ffi::DrawLineEx(map_pt(a.x, a.z), map_pt(b.x, b.z), 2.5, rgba(0xCBD5E1, 0.85));
-                i += step;
+            for (thick, col) in [(6.0, ui::INK), (3.0, rgb(0xE5E7EB))] {
+                let mut i = 0;
+                while i < n {
+                    let a = sim.track.segs[i].pos;
+                    let b = sim.track.segs[(i + step) % n].pos;
+                    ffi::DrawLineEx(map_pt(a.x, a.z), map_pt(b.x, b.z), thick, col);
+                    i += step;
+                }
             }
             for r in sim.racers.iter().rev() {
                 if r.eliminated {
@@ -1314,142 +2712,667 @@ impl App {
                 }
                 let pt = map_pt(r.pos.x, r.pos.z);
                 let col = match r.style {
-                    crate::sim::AiStyle::Player => pal::GOLD,
-                    crate::sim::AiStyle::Ghost => pal::CYAN,
+                    AiStyle::Player => pal::GOLD,
+                    AiStyle::Ghost => pal::CYAN,
                     _ => pal::CORAL,
                 };
-                ffi::DrawCircleV(pt, if r.id == 0 { 4.2 } else { 3.0 }, col);
+                let rad = if r.id == 0 { 4.6 } else { 3.4 };
+                ffi::DrawCircleV(pt, rad + 1.5, ui::INK);
+                ffi::DrawCircleV(pt, rad, col);
             }
         }
-        // Race coin counter pill beneath minimap
-        ui::rrect(mx, my + mh + 6.0, mw, 22.0, 8.0, rgba(0x0F172A, 0.82));
-        ui::text(
-            &format!("+{} COINS", sim.player().coins_collected),
-            mx + mw * 0.5,
-            my + mh + 10.0,
-            11.5,
-            pal::GOLD,
-            true,
-            Align::Center,
-        );
     }
+
+    // -----------------------------------------------------------------
+    // Results
+    // -----------------------------------------------------------------
 
     fn draw_result(&self, c: &Controls) {
         let Some(sim) = &self.sim else { return };
         let Some(out) = &sim.outcome else { return };
         let zh = self.zh();
+        let t = self.screen_t;
 
-        ui::rrect(0.0, 0.0, ui::W, ui::H, 0.0, rgba(0x020617, 0.58));
-        ui::panel_border(84.0, 42.0, 472.0, 384.0, pal::CARD, pal::GOLD);
+        ui::rrect(
+            0.0,
+            0.0,
+            ui::W,
+            ui::H,
+            0.0,
+            rgba(0x020617, 0.5 * ui::phase(t, 0.0, 0.3)),
+        );
+        let won = out.won;
+        ui::rays(
+            ui::W * 0.5,
+            48.0,
+            420.0,
+            18,
+            self.time_s * 0.15,
+            rgba(if won { 0xFFE680 } else { 0x9CC8FF }, 0.22),
+        );
 
+        // Headline drops in.
+        let head = if zh { &out.headline_zh } else { &out.headline };
+        let drop = ui::ease_out_back(ui::phase(t, 0.05, 0.5));
+        let hw = ui::measure(head, 20.0, true) + 44.0;
+        let hy = -60.0 + 76.0 * drop;
+        ui::plate(
+            (ui::W - hw) * 0.5,
+            hy,
+            hw,
+            38.0,
+            Plate::new(if won { pal::GOLD } else { rgb(0x1E8FF0) }),
+            self.time_s,
+        );
         ui::text_shadow(
-            if zh { &out.headline_zh } else { &out.headline },
-            320.0,
-            58.0,
-            26.0,
-            pal::GOLD,
+            head,
+            ui::W * 0.5,
+            hy + 8.0,
+            20.0,
+            if won { ui::INK } else { pal::WHITE },
             true,
             Align::Center,
         );
 
-        let time_s = format_time_ms(out.time_ms);
-        ui::text(
-            &format!("{}  {}   |   +{} COINS", if zh { "完赛用时" } else { "TIME" }, time_s, out.coins_earned),
-            320.0,
-            96.0,
-            15.5,
-            pal::CYAN,
-            true,
-            Align::Center,
-        );
-
-        let mut y = 132.0;
-        if out.new_pb {
-            ui::pill_tag(if zh { "★ 刷新个人纪录 + 幽灵车已保存!" } else { "★ NEW PERSONAL BEST & GHOST SAVED!" }, 162.0, y, pal::EMERALD, pal::NAVY);
-            y += 28.0;
-        }
         if let Some((tier, bonus)) = out.license_promoted {
-            let txt = if zh {
-                format!("🎉 驾照晋级 {}! 奖励 +{bonus} 金币", tier.name(true))
-            } else {
-                format!("🎉 PROMOTED TO {}! +{bonus} COINS", tier.name(false))
-            };
-            ui::rrect(112.0, y, 416.0, 30.0, 8.0, pal::GOLD);
-            ui::text(&txt, 320.0, y + 7.0, 13.5, pal::NAVY, true, Align::Center);
-            y += 38.0;
-        }
-        if out.ofo_refund_unlocked {
-            ui::rrect(112.0, y, 416.0, 28.0, 8.0, rgba(0x10B981, 0.9));
-            ui::text(
-                if zh { "🏆 成就解锁：199 押金终于退回来了!" } else { "🏆 TROPHY: 199 DEPOSIT FINALLY REFUNDED!" },
-                320.0,
-                y + 6.0,
-                13.0,
-                pal::NAVY,
-                true,
-                Align::Center,
-            );
-            y += 34.0;
-        }
-        if out.just_clunked {
-            let kart = self.save.active_kart();
-            let vdef = self.reg.vehicle(&kart.vehicle_id);
-            ui::rrect(108.0, y, 424.0, 56.0, 8.0, rgba(0x9F1239, 0.92));
-            ui::text(
-                if zh { "⚠ 爱车达到寿命，瞬间变成【报废车】(-20% 速度)!" } else { "⚠ CLUNKER BREAKDOWN! (-20% TOP SPEED)" },
-                320.0,
-                y + 8.0,
-                13.5,
-                pal::GOLD,
-                true,
-                Align::Center,
-            );
-            ui::text(
-                if zh { &vdef.clunker_gag_zh } else { &vdef.clunker_gag },
-                320.0,
-                y + 30.0,
-                11.5,
-                pal::CREAM,
-                false,
-                Align::Center,
-            );
-            y += 64.0;
-        }
+            self.draw_license_card(tier, bonus, t);
+        } else {
+            // Time and coins.
+            self.slide_in(0.2, -400.0, 0.0, || {
+                let (x, y) = (40.0, 76.0);
+                ui::plate(x, y, 250.0, 128.0, Plate::dark(), self.time_s);
+                if out.total_racers > 1 {
+                    let suffix = match out.place {
+                        1 => "ST",
+                        2 => "ND",
+                        3 => "RD",
+                        _ => "TH",
+                    };
+                    let col = if out.place == 1 { pal::GOLD } else { pal::WHITE };
+                    let w = ui::text_outline(&out.place.to_string(), x + 18.0, y + 6.0, 50.0, col, Align::Left);
+                    ui::text_outline(suffix, x + 22.0 + w, y + 12.0, 18.0, col, Align::Left);
+                }
+                let tx = if out.total_racers > 1 { x + 110.0 } else { x + 18.0 };
+                ui::text(
+                    if zh { "完赛用时" } else { "TIME" },
+                    tx,
+                    y + 14.0,
+                    11.5,
+                    pal::MUTED,
+                    true,
+                    Align::Left,
+                );
+                ui::text(
+                    &format_time_ms(out.time_ms),
+                    tx,
+                    y + 32.0,
+                    20.0,
+                    pal::WHITE,
+                    true,
+                    Align::Left,
+                );
+                let roll = ui::ease_out_cubic(ui::phase(t, 0.45, 0.9));
+                let shown = (out.coins_earned as f32 * roll).round() as u32;
+                ui::coin(x + 30.0, y + 94.0, 10.0);
+                ui::text(
+                    &format!("+{}", fmt_coins(shown)),
+                    x + 48.0,
+                    y + 82.0,
+                    22.0,
+                    pal::GOLD,
+                    true,
+                    Align::Left,
+                );
+                if out.new_pb {
+                    ui::plate(x + 150.0, y + 84.0, 84.0, 24.0, Plate::new(pal::EMERALD), self.time_s);
+                    ui::text(
+                        if zh { "新纪录！" } else { "NEW PB!" },
+                        x + 192.0,
+                        y + 89.0,
+                        12.0,
+                        ui::INK,
+                        true,
+                        Align::Center,
+                    );
+                }
+            });
 
-        if !out.tour_points_table.is_empty() {
-            ui::text(if zh { "巡回赛总积分榜" } else { "WORLD TOUR STANDINGS" }, 320.0, y, 13.0, pal::GOLD, true, Align::Center);
-            y += 20.0;
-            for (rank, (nm, pts)) in out.tour_points_table.iter().enumerate() {
-                ui::text(&format!("{}. {}  —  {} pts", rank + 1, nm, pts), 320.0, y, 12.5, pal::CREAM, false, Align::Center);
-                y += 18.0;
+            // Stickers.
+            let mut sy = 216.0;
+            let mut sticker = |text: &str, fill: Color, fg: Color, delay: f32| {
+                let w = ui::measure(text, 12.0, true) + 30.0;
+                let yy = sy;
+                self.slide_in(delay, -420.0, 0.0, || {
+                    ui::plate(40.0, yy, w.min(270.0), 28.0, Plate::new(fill), self.time_s);
+                    ui::text(text, 55.0, yy + 7.0, 12.0, fg, true, Align::Left);
+                });
+                sy += 36.0;
+            };
+            if out.ofo_refund_unlocked {
+                sticker(
+                    if zh {
+                        "成就：199 押金终于退回来了！"
+                    } else {
+                        "Trophy: the 199 deposit is back!"
+                    },
+                    pal::EMERALD,
+                    ui::INK,
+                    0.35,
+                );
             }
-        } else {
-            let p = sim.player();
-            let tech_s = if zh {
-                format!("本场技巧统计：小喷 {} · 双喷 {} · 断位 {} · 拖漂 {}", p.mini_count, p.double_count, p.cut_count, p.drag_count)
-            } else {
-                format!("TECHNIQUES: Mini {} · Double {} · Cut {} · Drag {}", p.mini_count, p.double_count, p.cut_count, p.drag_count)
-            };
-            ui::text(&tech_s, 320.0, y.max(255.0), 12.5, pal::MUTED, false, Align::Center);
+            if out.just_clunked {
+                let kart = self.save.active_kart();
+                let vdef = self.reg.vehicle(&kart.vehicle_id);
+                sticker(
+                    if zh {
+                        "爱车跑满寿命，变成报废车了！"
+                    } else {
+                        "Your kart just became a clunker!"
+                    },
+                    pal::CORAL,
+                    pal::WHITE,
+                    0.4,
+                );
+                sticker(
+                    if zh { &vdef.clunker_gag_zh } else { &vdef.clunker_gag },
+                    rgb(0x7F1D1D),
+                    pal::CREAM,
+                    0.45,
+                );
+            }
+            if out.medal > 0 {
+                let (name, col) = match out.medal {
+                    3 => (if zh { "金牌" } else { "GOLD" }, pal::GOLD),
+                    2 => (if zh { "银牌" } else { "SILVER" }, rgb(0xC0C8D4)),
+                    _ => (if zh { "铜牌" } else { "BRONZE" }, rgb(0xCD7F32)),
+                };
+                sticker(name, col, ui::INK, 0.5);
+            }
+
+            // Standings / tour table / technique count.
+            self.slide_in(0.25, 400.0, 0.0, || {
+                let (x, y, w) = (330.0, 76.0, 270.0);
+                if !out.tour_points_table.is_empty() {
+                    ui::text_shadow(
+                        if zh { "巡回赛积分" } else { "TOUR POINTS" },
+                        x + 6.0,
+                        y,
+                        14.0,
+                        pal::GOLD,
+                        true,
+                        Align::Left,
+                    );
+                    for (rank, (nm, pts)) in out.tour_points_table.iter().enumerate() {
+                        let you = nm == "YOU";
+                        let yy = y + 24.0 + rank as f32 * 40.0;
+                        ui::plate(
+                            x,
+                            yy,
+                            w,
+                            32.0,
+                            Plate::new(if you { rgb(0x1E8FF0) } else { rgba(0x16234A, 0.94) }),
+                            self.time_s,
+                        );
+                        ui::text(
+                            &format!("{}", rank + 1),
+                            x + 18.0,
+                            yy + 7.0,
+                            15.0,
+                            pal::GOLD,
+                            true,
+                            Align::Center,
+                        );
+                        ui::text(
+                            if you && zh { "你" } else { nm },
+                            x + 40.0,
+                            yy + 8.0,
+                            13.0,
+                            pal::WHITE,
+                            true,
+                            Align::Left,
+                        );
+                        ui::text(
+                            &format!("{pts}"),
+                            x + w - 14.0,
+                            yy + 7.0,
+                            15.0,
+                            pal::WHITE,
+                            true,
+                            Align::Right,
+                        );
+                    }
+                } else if out.total_racers > 1 {
+                    ui::text_shadow(
+                        if zh { "名次" } else { "STANDINGS" },
+                        x + 6.0,
+                        y,
+                        14.0,
+                        pal::GOLD,
+                        true,
+                        Align::Left,
+                    );
+                    for (rank, nm) in standings(sim, out.place).iter().enumerate() {
+                        let you = nm == "YOU";
+                        let yy = y + 24.0 + rank as f32 * 40.0;
+                        let medal = [pal::GOLD, rgb(0xC0C8D4), rgb(0xCD7F32)];
+                        ui::plate(
+                            x,
+                            yy,
+                            w,
+                            32.0,
+                            Plate::new(if you { rgb(0x1E8FF0) } else { rgba(0x16234A, 0.94) }),
+                            self.time_s,
+                        );
+                        unsafe {
+                            ffi::DrawCircleV(
+                                Vector2 {
+                                    x: x + 18.0,
+                                    y: yy + 16.0,
+                                },
+                                12.0,
+                                ui::INK,
+                            );
+                            ffi::DrawCircleV(
+                                Vector2 {
+                                    x: x + 18.0,
+                                    y: yy + 16.0,
+                                },
+                                10.0,
+                                *medal.get(rank).unwrap_or(&rgb(0x2A3555)),
+                            );
+                        }
+                        ui::text(
+                            &format!("{}", rank + 1),
+                            x + 18.0,
+                            yy + 9.0,
+                            12.0,
+                            ui::INK,
+                            true,
+                            Align::Center,
+                        );
+                        ui::text(
+                            if you && zh { "你" } else { nm },
+                            x + 40.0,
+                            yy + 8.0,
+                            13.0,
+                            pal::WHITE,
+                            true,
+                            Align::Left,
+                        );
+                    }
+                } else {
+                    let p = sim.player();
+                    ui::text_shadow(
+                        if zh { "本场技巧" } else { "TECHNIQUES" },
+                        x + 6.0,
+                        y,
+                        14.0,
+                        pal::GOLD,
+                        true,
+                        Align::Left,
+                    );
+                    let rows = [
+                        (if zh { "小喷" } else { "Mini boost" }, p.mini_count),
+                        (if zh { "双喷" } else { "Double boost" }, p.double_count),
+                        (if zh { "断位" } else { "Cut drift" }, p.cut_count),
+                        (if zh { "拖漂" } else { "Drag drift" }, p.drag_count),
+                    ];
+                    for (k, (nm, n)) in rows.iter().enumerate() {
+                        let yy = y + 24.0 + k as f32 * 40.0;
+                        ui::plate(x, yy, w, 32.0, Plate::new(rgba(0x16234A, 0.94)), self.time_s);
+                        ui::text(nm, x + 16.0, yy + 8.0, 13.0, pal::WHITE, true, Align::Left);
+                        ui::text(
+                            &format!("×{n}"),
+                            x + w - 14.0,
+                            yy + 7.0,
+                            15.0,
+                            pal::GOLD,
+                            true,
+                            Align::Right,
+                        );
+                    }
+                }
+            });
         }
 
+        // Buttons.
         let btn0 = if out.tour_round_done && !out.tour_finished {
-            if zh { "下一轮赛事" } else { "Next Round" }
+            if zh {
+                "下一站"
+            } else {
+                "Next round"
+            }
+        } else if zh {
+            "再来一局"
         } else {
-            if zh { "再来一局" } else { "Race Again" }
+            "Race again"
         };
         let btns = [
-            btn0,
-            if zh { "去车库改装/买车" } else { "Open Garage" },
-            if zh { "返回主菜单" } else { "Main Menu" },
+            (btn0, pal::RED),
+            (if zh { "去车库" } else { "Garage" }, rgb(0xF59E0B)),
+            (if zh { "回大厅" } else { "Lobby" }, rgb(0x1E8FF0)),
         ];
-        for (i, b) in btns.iter().enumerate() {
-            let bx = 104.0 + i as f32 * 148.0;
+        for (i, (b, col)) in btns.iter().enumerate() {
             let sel = i == self.result_sel;
-            ui::rrect(bx, 372.0, 136.0, 36.0, 8.0, if sel { pal::GOLD } else { pal::SLATE });
-            ui::text(b, bx + 68.0, 382.0, 13.0, if sel { pal::NAVY } else { pal::CREAM }, true, Align::Center);
+            self.slide_in(0.5 + i as f32 * 0.06, 0.0, 140.0, || {
+                let (px, py, pw, _) = ui::plate(
+                    44.0 + i as f32 * 190.0,
+                    386.0,
+                    168.0,
+                    40.0,
+                    Plate::new(*col).focus(self.focus(sel)).dim(!sel),
+                    self.time_s,
+                );
+                ui::text_shadow(b, px + pw * 0.5, py + 11.0, 15.0, pal::WHITE, true, Align::Center);
+            });
         }
+        ui::hint_bar(&[(c.label(Button::A), if zh { "确定" } else { "OK" })]);
+    }
 
-        ui::prompts(&[(c.label(Button::A), if zh { "确认" } else { "Confirm" })]);
+    /// Licence card flying in, then the PASSED stamp slamming onto it.
+    fn draw_license_card(&self, tier: LicenseTier, bonus: u32, t: f32) {
+        let zh = self.zh();
+        let k = ui::ease_out_back(ui::phase(t, 0.15, 0.55));
+        let shake = if t > STAMP_T && t < STAMP_T + 0.25 {
+            ((t - STAMP_T) * 60.0).sin() * 5.0 * (1.0 - (t - STAMP_T) / 0.25)
+        } else {
+            0.0
+        };
+        let (cx, cy) = (ui::W * 0.5 + shake, 200.0 + (1.0 - k) * 380.0);
+        let (w, h) = (400.0, 224.0);
+        unsafe {
+            ffi::rlPushMatrix();
+            ffi::rlTranslatef(cx, cy, 0.0);
+            ffi::rlRotatef(-3.0 + (1.0 - k) * 12.0, 0.0, 0.0, 1.0);
+            ffi::rlTranslatef(-w * 0.5, -h * 0.5, 0.0);
+        }
+        ui::rrect(8.0, 8.0, w, h, 14.0, ui::INK);
+        ui::rrect(-3.0, -3.0, w + 6.0, h + 6.0, 16.0, ui::INK);
+        ui::rrect(0.0, 0.0, w, h, 13.0, pal::CREAM);
+        ui::rrect(0.0, 0.0, w, 28.0, 13.0, ui::INK);
+        ui::rrect(0.0, 14.0, w, 14.0, 0.0, ui::INK);
+        ui::text("CITYCART LICENSE BUREAU", 14.0, 7.0, 12.0, pal::GOLD, true, Align::Left);
+        ui::text(
+            &format!("NO. 0199-{}", tier.code()),
+            w - 14.0,
+            7.0,
+            12.0,
+            pal::GOLD,
+            true,
+            Align::Right,
+        );
+        // Photo: helmet.
+        ui::rrect(16.0, 42.0, 100.0, 120.0, 6.0, ui::INK);
+        ui::rrect(19.0, 45.0, 94.0, 114.0, 5.0, rgb(0xCDEBFF));
+        // Shoulders: a rounded block that stays inside the photo frame.
+        ui::rrect(26.0, 122.0, 80.0, 40.0, 18.0, ui::INK);
+        ui::rrect(29.0, 125.0, 74.0, 34.0, 15.0, rgb(0x2B6CE5));
+        ui::rrect(19.0, 156.0, 94.0, 6.0, 0.0, rgb(0xCDEBFF));
+        ui::rrect(16.0, 159.0, 100.0, 3.0, 0.0, ui::INK);
+        unsafe {
+            ffi::DrawCircleV(Vector2 { x: 66.0, y: 96.0 }, 35.0, ui::INK);
+            ffi::DrawCircleV(Vector2 { x: 66.0, y: 96.0 }, 32.0, pal::WHITE);
+        }
+        ui::rrect(62.0, 62.0, 8.0, 26.0, 3.0, pal::RED);
+        ui::rrect(36.0, 92.0, 60.0, 20.0, 10.0, ui::INK);
+        ui::rrect(39.0, 95.0, 54.0, 14.0, 7.0, rgb(0x1F2A44));
+        ui::rrect(45.0, 97.0, 18.0, 4.0, 2.0, rgba(0x9AD8FF, 0.7));
+        // Body.
+        ui::text(tier.name(zh), 132.0, 42.0, 17.0, ui::INK, true, Align::Left);
+        ui::text_outline(tier.code(), 132.0, 66.0, 42.0, pal::GOLD, Align::Left);
+        ui::text(
+            tier.speed_class().label(),
+            214.0,
+            80.0,
+            12.0,
+            rgb(0x2B6CE5),
+            true,
+            Align::Left,
+        );
+        let passed: Vec<_> = LICENSE_EXAMS.iter().filter(|e| e.tier == tier).collect();
+        for (i, e) in passed.iter().enumerate() {
+            let yy = 128.0 + i as f32 * 22.0;
+            ui::rrect(132.0, yy - 3.0, 150.0, 1.0, 0.0, rgba(0x131D36, 0.25));
+            ui::text("✓", 134.0, yy, 11.5, rgb(0x16A34A), true, Align::Left);
+            ui::text(
+                if zh { e.title_zh } else { e.title },
+                148.0,
+                yy,
+                11.5,
+                ui::INK,
+                true,
+                Align::Left,
+            );
+        }
+        if t >= STAMP_T {
+            let s = 1.0 + 1.9 * (1.0 - ui::ease_out_cubic((t - STAMP_T) / 0.18));
+            let a = ui::phase(t, STAMP_T, 0.08);
+            stamp(w - 70.0, h - 62.0, 52.0 * s, -16.0, zh, a);
+        }
+        unsafe { ffi::rlPopMatrix() };
+
+        // Bonus roll and unlocks under the card.
+        let roll = ui::ease_out_cubic(ui::phase(t, STAMP_T + 0.2, 0.7));
+        let txt = format!("+{}", fmt_coins((bonus as f32 * roll).round() as u32));
+        let label = if zh { "奖金" } else { "BONUS" };
+        let w2 = ui::measure(label, 13.0, true) + ui::measure(&txt, 22.0, true) + 64.0;
+        let x2 = (ui::W - w2) * 0.5;
+        if t > STAMP_T + 0.1 {
+            ui::plate(x2, 326.0, w2, 36.0, Plate::dark(), self.time_s);
+            ui::text(label, x2 + 14.0, 336.0, 13.0, pal::WHITE, true, Align::Left);
+            let lx = x2 + 24.0 + ui::measure(label, 13.0, true);
+            ui::coin(lx + 8.0, 344.0, 8.0);
+            ui::text(&txt, lx + 22.0, 332.0, 22.0, pal::GOLD, true, Align::Left);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Free helpers
+// ---------------------------------------------------------------------------
+
+/// Small slanted label plate on the HUD.
+fn info_plate(x: f32, y: f32, text: &str, fill: Color, fg: Color) {
+    let w = ui::measure(text, 13.0, true) + 26.0;
+    ui::slant(x + 3.0, y + 3.0, w, 24.0, rgba(0x0B1328, 0.5), rgba(0x0B1328, 0.5));
+    ui::slant(
+        x - 2.0,
+        y - 2.0,
+        w + 4.0,
+        28.0,
+        ui::with_alpha(ui::INK, fill.a as f32 / 255.0),
+        ui::with_alpha(ui::INK, fill.a as f32 / 255.0),
+    );
+    ui::slant(x, y, w, 24.0, fill, fill);
+    ui::text(text, x + 13.0, y + 5.0, 13.0, fg, true, Align::Left);
+}
+
+/// Runs `f` scaled by `s` about (cx, cy).
+fn scaled(cx: f32, cy: f32, s: f32, f: impl FnOnce()) {
+    unsafe {
+        ffi::rlPushMatrix();
+        ffi::rlTranslatef(cx, cy, 0.0);
+        ffi::rlScalef(s, s, 1.0);
+        ffi::rlTranslatef(-cx, -cy, 0.0);
+    }
+    f();
+    unsafe { ffi::rlPopMatrix() };
+}
+
+/// A filled ◀ or ▶ with an ink rim.
+fn arrow(cx: f32, cy: f32, dir: f32, col: Color) {
+    let tri = |r: f32, c: Color| {
+        let a = Vector2 {
+            x: cx - dir * r * 0.6,
+            y: cy - r,
+        };
+        let b = Vector2 {
+            x: cx - dir * r * 0.6,
+            y: cy + r,
+        };
+        let tip = Vector2 {
+            x: cx + dir * r * 0.8,
+            y: cy,
+        };
+        unsafe {
+            if dir > 0.0 {
+                ffi::DrawTriangle(a, b, tip, c);
+            } else {
+                ffi::DrawTriangle(a, tip, b, c);
+            }
+        }
+    };
+    tri(11.0, ui::INK);
+    tri(8.0, col);
+}
+
+/// Arrow-shaped ladder step pointing right.
+fn chevron(x: f32, y: f32, w: f32, h: f32, notch: f32, col: Color) {
+    let v = |a: f32, b: f32| Vector2 { x: a, y: b };
+    let mid = y + h * 0.5;
+    ui::quad(v(x, y), v(x + w, y), v(x + w + notch, mid), v(x + notch, mid), col, col);
+    ui::quad(
+        v(x + notch, mid),
+        v(x + w + notch, mid),
+        v(x + w, y + h),
+        v(x, y + h),
+        col,
+        col,
+    );
+}
+
+/// Red rubber "合格 / PASSED" stamp, `r` its radius, rotated `deg`.
+fn stamp(cx: f32, cy: f32, r: f32, deg: f32, zh: bool, alpha: f32) {
+    let red = ui::with_alpha(rgb(0xE11D2E), alpha * 0.92);
+    unsafe {
+        ffi::rlPushMatrix();
+        ffi::rlTranslatef(cx, cy, 0.0);
+        ffi::rlRotatef(deg, 0.0, 0.0, 1.0);
+        let c = Vector2 { x: 0.0, y: 0.0 };
+        ffi::DrawRing(c, r - r * 0.12, r, 0.0, 360.0, 36, red);
+        ffi::DrawRing(c, r * 0.74, r * 0.8, 0.0, 360.0, 36, red);
+    }
+    let big = if zh { "合格" } else { "OK" };
+    ui::text(big, 0.0, -r * 0.42, r * 0.5, red, true, Align::Center);
+    ui::text("PASSED", 0.0, r * 0.14, r * 0.22, red, true, Align::Center);
+    unsafe { ffi::rlPopMatrix() };
+}
+
+/// Draws `s` wrapped to `max_w`, at most two lines.
+fn draw_wrapped(s: &str, x: f32, y: f32, max_w: f32, size: f32, col: Color) {
+    if ui::measure(s, size, true) <= max_w {
+        ui::text(s, x, y, size, col, true, Align::Left);
+        return;
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut cut = chars.len();
+    while cut > 1 && ui::measure(&chars[..cut].iter().collect::<String>(), size, true) > max_w {
+        cut -= 1;
+    }
+    let first: String = chars[..cut].iter().collect();
+    let rest: String = chars[cut..].iter().collect();
+    ui::text(&first, x, y, size, col, true, Align::Left);
+    ui::text(rest.trim_start(), x, y + size + 4.0, size, col, true, Align::Left);
+}
+
+/// Racer names in finishing order, with the player at `place`.
+fn standings(sim: &RaceSession, place: usize) -> Vec<String> {
+    let mut others: Vec<_> = sim
+        .racers
+        .iter()
+        .filter(|r| r.style != AiStyle::Ghost && r.id != 0)
+        .collect();
+    others.sort_by(|a, b| {
+        (a.eliminated as u8).cmp(&(b.eliminated as u8)).then(
+            b.total_progress
+                .partial_cmp(&a.total_progress)
+                .unwrap_or(std::cmp::Ordering::Equal),
+        )
+    });
+    let mut names: Vec<String> = others.iter().map(|r| r.name.clone()).collect();
+    names.insert((place.max(1) - 1).min(names.len()), "YOU".into());
+    names.truncate(4);
+    names
+}
+
+/// Next real corner ahead of the player: (direction -1 left / 1 right,
+/// angle in degrees, distance in metres), if one starts within 150 m.
+pub fn next_turn(sim: &RaceSession) -> Option<(f32, f32, f32)> {
+    let tr = &sim.track;
+    let n = tr.segs.len();
+    if n < 16 {
+        return None;
+    }
+    let step = tr.seg_step.max(0.25);
+    let i0 = ((sim.player().s / step).floor() as usize) % n;
+    let k = ((10.0 / step).round() as usize).max(1);
+    let seg = |i: usize| &tr.segs[i % n];
+    // Signed turn between two segments: positive is to the driver's right.
+    let turn = |a: usize, b: usize| {
+        let fa = seg(a).fwd;
+        let fb = seg(b).fwd;
+        let right = fa.cross(V3::UP);
+        let ang = fa.dot(fb).clamp(-1.0, 1.0).acos();
+        if right.dot(fb) >= 0.0 {
+            ang
+        } else {
+            -ang
+        }
+    };
+    let look = (150.0 / step) as usize;
+    let mut j = 0;
+    while j < look {
+        let d = turn(i0 + j, i0 + j + k);
+        if d.abs() > 0.14 {
+            let sign = d.signum();
+            let mut m = j;
+            let mut total = 0.0;
+            let limit = j + (160.0 / step) as usize;
+            while m < limit {
+                let dd = turn(i0 + m, i0 + m + k);
+                if dd.abs() < 0.05 || dd.signum() != sign {
+                    break;
+                }
+                total += turn(i0 + m, i0 + m + 1);
+                m += 1;
+            }
+            let deg = total.to_degrees().abs();
+            if deg >= 35.0 {
+                return Some((sign, deg, j as f32 * step));
+            }
+            j = m + 1;
+            continue;
+        }
+        j += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coins_are_grouped_by_thousands() {
+        assert_eq!(fmt_coins(0), "0");
+        assert_eq!(fmt_coins(999), "999");
+        assert_eq!(fmt_coins(3480), "3,480");
+        assert_eq!(fmt_coins(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn bund_has_corners_ahead_from_the_grid() {
+        let reg = Registry::load().unwrap();
+        let save = SaveData::fresh(&reg);
+        let sim = RaceSession::new(&reg, &save, RaceMode::TimeAttack, "shanghai_bund", None, None);
+        let mut found = 0;
+        let mut s = sim;
+        for i in 0..40 {
+            s.racers[0].s = (i as f32 * 0.025) * s.track.total_len;
+            if next_turn(&s).is_some() {
+                found += 1;
+            }
+        }
+        assert!(found > 10, "turn signs should appear along the Bund ({found}/40)");
     }
 }

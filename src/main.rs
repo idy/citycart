@@ -9,7 +9,7 @@
 //! - `CITYCART_WINDOW=WxH`: desktop window size (default 1024x768).
 //! - `CITYCART_MUTE=1`: disable audio.
 //! - `CITYCART_AUTOPILOT=1`: AI drives the player kart.
-//! - `CITYCART_CAPTURE=FILE.png` + `CITYCART_SCENE=title|race|garage|rush|f1|license`:
+//! - `CITYCART_CAPTURE=FILE.png` + `CITYCART_SCENE=title|modes|race|garage|style|dealer|rush|f1|license|pause|result|stamp`:
 //!   render one deterministic hidden-window frame to PNG and exit.
 //! - `CITYCART_PROFILE_FRAMES=N`: benchmark N autopilot race frames and print 3D stats.
 
@@ -49,7 +49,10 @@ fn install_sigterm() {
         STOP.store(true, Ordering::Relaxed);
     }
     unsafe {
-        libc::signal(libc::SIGTERM, on_term as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        libc::signal(
+            libc::SIGTERM,
+            on_term as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
     }
 }
 
@@ -69,7 +72,8 @@ fn window_in_front() -> bool {
     unsafe extern "C" {
         fn emscripten_run_script_int(script: *const std::ffi::c_char) -> i32;
     }
-    let s = c"globalThis.gizletInput?.active ? (globalThis.gizletInput.active() ? 1 : 0) : (document.hasFocus() ? 1 : 0)";
+    let s =
+        c"globalThis.gizletInput?.active ? (globalThis.gizletInput.active() ? 1 : 0) : (document.hasFocus() ? 1 : 0)";
     unsafe { emscripten_run_script_int(s.as_ptr()) == 1 }
 }
 
@@ -123,6 +127,9 @@ fn run_check_install() {
 }
 
 fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
+    // Captures show screens after their entrance animations have finished.
+    app.screen_t = 5.0;
+    app.focus_t = 5.0;
     match scene {
         "title" => {
             app.screen = Screen::Title;
@@ -157,6 +164,15 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
                     sim.step(inp, &app.reg);
                 }
             }
+            let zh = app.zh();
+            app.hud_cur = Some((
+                crate::screens::HudMsg {
+                    text: Technique::DoubleBoost.label(zh).into(),
+                    color: ui::pal::GOLD,
+                    big: true,
+                },
+                0.4,
+            ));
             return 4;
         }
         "garage" => {
@@ -168,9 +184,57 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
             app.save.active_kart_mut().upgrades.nitro = 3;
             app.save.active_kart_mut().upgrades.ecu = 3;
             app.screen = Screen::Garage;
-            app.garage_tab = 1; // 4-Slot Upgrades with visible turbo/wing sockets!
+            app.garage_tab = 0;
             app.garage_row = 0;
             app.orbit_yaw = 0.65;
+        }
+        "style" | "dealer" => {
+            app.screen = Screen::Garage;
+            app.garage_tab = if scene == "style" { 1 } else { 2 };
+            app.garage_row = 0;
+            app.garage_col = 2;
+            app.orbit_yaw = 0.9;
+        }
+        "modes" => {
+            app.screen = Screen::Modes;
+            app.mode_sel = 2;
+        }
+        "pause" | "result" | "stamp" => {
+            if scene == "stamp" {
+                for id in ["l3_1", "l3_2"] {
+                    app.save.passed_exams.insert(id.to_string());
+                }
+                app.start_race(RaceMode::TimeAttack, "shanghai_bund", Some("l3_3"), None);
+            } else {
+                app.start_race(RaceMode::Knockout, "shanghai_bund", None, None);
+            }
+            if let Some(sim) = &mut app.sim {
+                sim.countdown_t = 0.0;
+                for _ in 0..600 {
+                    let inp = sim.autopilot_input(0);
+                    sim.step(inp, &app.reg);
+                }
+            }
+            if scene == "pause" {
+                app.pause_sel = Some(2);
+                return 4;
+            }
+            // Finish the race for the results screen.
+            app.autopilot = true;
+            if let Some(sim) = &mut app.sim {
+                for _ in 0..40_000 {
+                    let inp = sim.autopilot_input(0);
+                    sim.step(inp, &app.reg);
+                    if sim.outcome.is_some() {
+                        break;
+                    }
+                }
+                sim.apply_outcome_to_save(&mut app.save);
+            }
+            app.set_screen(Screen::Result);
+            app.screen_t = 5.0;
+            app.focus_t = 5.0;
+            return 4;
         }
         "rush" => {
             app.start_race(RaceMode::CheckpointRush, "shanghai_bund", None, None);
@@ -268,16 +332,27 @@ fn main() {
 
     let asked = env_size("CITYCART_WINDOW");
     #[cfg(not(target_os = "emscripten"))]
-    let (win_w, win_h) = if KMS {
-        (0, 0)
-    } else {
-        asked.unwrap_or((1024, 768))
-    };
+    let (win_w, win_h) = if KMS { (0, 0) } else { asked.unwrap_or((1024, 768)) };
     #[cfg(target_os = "emscripten")]
     let (win_w, win_h) = browser_framebuffer();
 
+    // Hidden runs (captures, profiling) must never take focus or show in the
+    // Dock: keep GLFW from switching the app to the regular activation policy.
+    #[cfg(all(target_os = "macos", not(feature = "gizlet-os")))]
+    if hidden {
+        unsafe extern "C" {
+            fn glfwInitHint(hint: std::ffi::c_int, value: std::ffi::c_int);
+        }
+        const GLFW_COCOA_MENUBAR: std::ffi::c_int = 0x0005_1002;
+        unsafe { glfwInitHint(GLFW_COCOA_MENUBAR, 0) };
+    }
+
     let batch = unsafe {
-        ffi::SetTraceLogLevel(if KMS { ffi::TraceLogLevel::LOG_INFO } else { ffi::TraceLogLevel::LOG_ERROR } as i32);
+        ffi::SetTraceLogLevel(if KMS {
+            ffi::TraceLogLevel::LOG_INFO
+        } else {
+            ffi::TraceLogLevel::LOG_ERROR
+        } as i32);
         ffi::SetConfigFlags(flags);
         ffi::InitWindow(win_w, win_h, c"CityCart · 城市卡丁车".as_ptr());
         if !ffi::IsWindowReady() || ffi::rlGetShaderIdDefault() == 0 {
@@ -310,7 +385,11 @@ fn main() {
         unsafe { ffi::CloseWindow() };
         std::process::exit(1);
     });
-    let save = if capture.is_some() { SaveData::fresh(&reg) } else { SaveData::load(&reg) };
+    let save = if capture.is_some() {
+        SaveData::fresh(&reg)
+    } else {
+        SaveData::load(&reg)
+    };
     let r3d = Renderer3D::new(&reg).unwrap_or_else(|e| {
         eprintln!("citycart: failed to load 3D assets: {e}");
         unsafe { ffi::CloseWindow() };
@@ -353,7 +432,11 @@ fn main() {
             }
         }
 
-        let dt = if hidden { 1.0 / 60.0 } else { unsafe { ffi::GetFrameTime() }.min(0.1) };
+        let dt = if hidden {
+            1.0 / 60.0
+        } else {
+            unsafe { ffi::GetFrameTime() }.min(0.1)
+        };
         let now = unsafe { ffi::GetTime() } - start;
         controls.poll(dt, now);
 

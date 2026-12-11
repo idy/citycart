@@ -338,6 +338,9 @@ pub struct TrackRecord {
     pub best_rush_rank: String,
     pub f1_wins: u32,
     pub pb_ghost: Vec<u8>,
+    /// Best time of each lap third in Time Attack, ms (0 = none).
+    #[serde(default)]
+    pub best_sectors: [u32; 3],
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

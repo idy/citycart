@@ -13,7 +13,7 @@ pub const SIM_DT: f32 = 1.0 / 120.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RaceInput {
-    pub steer: i8,      // -1 left, 0 straight, +1 right
+    pub steer: i8, // -1 left, 0 straight, +1 right
     pub throttle: bool,
     pub brake: bool,
     pub drift: bool,
@@ -29,8 +29,7 @@ impl RaceInput {
             x if x > 0 => 2,
             _ => 0,
         };
-        s
-            | ((self.throttle as u8) << 2)
+        s | ((self.throttle as u8) << 2)
             | ((self.brake as u8) << 3)
             | ((self.drift as u8) << 4)
             | ((self.nitro as u8) << 5)
@@ -111,7 +110,10 @@ impl GhostCursor {
 
     pub fn next(&mut self) -> RaceInput {
         if self.run_idx >= self.tape.runs.len() {
-            return RaceInput { throttle: true, ..Default::default() };
+            return RaceInput {
+                throttle: true,
+                ..Default::default()
+            };
         }
         let b = self.tape.runs[self.run_idx].0;
         self.rem = self.rem.saturating_sub(1);
@@ -233,9 +235,9 @@ pub struct Racer {
     // Spatial kinematics
     pub pos: V3,
     pub vel: V3,
-    pub heading: f32,      // travel direction yaw (radians)
-    pub visual_yaw: f32,   // heading + slip angle
-    pub speed: f32,        // signed forward speed along heading
+    pub heading: f32,    // travel direction yaw (radians)
+    pub visual_yaw: f32, // heading + slip angle
+    pub speed: f32,      // signed forward speed along heading
     pub wheel_spin: f32,
     pub steer_smooth: f32,
     pub steer_visual: f32,
@@ -252,15 +254,15 @@ pub struct Racer {
 
     // PopKart drift & boost state machine
     pub drifting: bool,
-    pub drift_dir: f32,          // -1.0 left, +1.0 right
+    pub drift_dir: f32, // -1.0 left, +1.0 right
     pub drift_time: f32,
     pub slip_angle: f32,
-    pub mini_window: f32,        // >0: pressing throttle triggers MiniBoost
-    pub double_window: f32,      // >0: second tap triggers DoubleBoost
-    pub mini_boost_t: f32,       // active mini/double boost remaining
-    pub mini_boost_power: f32,   // 0.18 mini, 0.23 double, 0.34 launch
-    pub nitro_gauge: f32,        // 0.0..1.0 fills into bottle
-    pub nitro_bottles: u8,       // 0..2
+    pub mini_window: f32,      // >0: pressing throttle triggers MiniBoost
+    pub double_window: f32,    // >0: second tap triggers DoubleBoost
+    pub mini_boost_t: f32,     // active mini/double boost remaining
+    pub mini_boost_power: f32, // 0.18 mini, 0.23 double, 0.34 launch
+    pub nitro_gauge: f32,      // 0.0..1.0 fills into bottle
+    pub nitro_bottles: u8,     // 0..2
     pub nitro_active_t: f32,
     pub pad_boost_t: f32,
     pub draft_charge: f32,
@@ -273,10 +275,10 @@ pub struct Racer {
     pub launch_armed: bool,
 
     // Vehicle passives & F1 systems
-    pub water_level: f32,        // TOFU-86 water cup (0.0..1.0)
-    pub tire_wear: f32,          // City F1 GP soft tire integrity (1.0..0.0)
+    pub water_level: f32, // TOFU-86 water cup (0.0..1.0)
+    pub tire_wear: f32,   // City F1 GP soft tire integrity (1.0..0.0)
     pub pit_stops_done: u32,
-    pub pit_timer: f32,          // >0 while stationary in pit box (2.5s)
+    pub pit_timer: f32, // >0 while stationary in pit box (2.5s)
     pub drs_available: bool,
     pub drs_active: bool,
     pub clunker_smoke_cd: f32,
@@ -317,7 +319,12 @@ impl Racer {
             style,
             stats,
             vehicle_def: def.clone(),
-            upgrade_levels: [kart.upgrades.engine, kart.upgrades.wheels, kart.upgrades.nitro, kart.upgrades.ecu],
+            upgrade_levels: [
+                kart.upgrades.engine,
+                kart.upgrades.wheels,
+                kart.upgrades.nitro,
+                kart.upgrades.ecu,
+            ],
             clunker: kart.clunker,
             pos,
             vel: V3::ZERO,
@@ -385,7 +392,11 @@ impl Racer {
     }
 
     fn add_nitro(&mut self, amount: f32) {
-        let bonus = if self.vehicle_def.passive == "tofu_water_cup" && self.water_level > 0.6 { 1.18 } else { 1.0 };
+        let bonus = if self.vehicle_def.passive == "tofu_water_cup" && self.water_level > 0.6 {
+            1.18
+        } else {
+            1.0
+        };
         self.nitro_gauge += amount * bonus;
         while self.nitro_gauge >= 1.0 {
             if self.nitro_bottles < 2 {
@@ -413,20 +424,127 @@ pub struct LicenseExamDef {
 }
 
 pub const LICENSE_EXAMS: [LicenseExamDef; 11] = [
-    LicenseExamDef { id: "l3_1", tier: LicenseTier::L3, track_id: "drift_lab", mode: RaceMode::DriftLab, title: "Drift & Mini-Boost x3", title_zh: "基础漂移与小喷 ×3", goal: "Execute 3 Mini-Boosts in Drift Lab", goal_zh: "在练习场完成 3 次漂移小喷", target_val: 3 },
-    LicenseExamDef { id: "l3_2", tier: LicenseTier::L3, track_id: "drift_lab", mode: RaceMode::TimeAttack, title: "Clean 2-Lap Circuit", title_zh: "练习场 2 圈完赛", goal: "Finish 2 laps under 72.0s", goal_zh: "72 秒内跑完练习场 2 圈", target_val: 72_000 },
-    LicenseExamDef { id: "l3_3", tier: LicenseTier::L3, track_id: "shanghai_bund", mode: RaceMode::TimeAttack, title: "Bund Street Sprint", title_zh: "外滩街道冲刺", goal: "Finish 2 laps under 88.0s", goal_zh: "88 秒内跑完上海外滩 2 圈", target_val: 88_000 },
-
-    LicenseExamDef { id: "l2_1", tier: LicenseTier::L2, track_id: "drift_lab", mode: RaceMode::DriftLab, title: "Double-Boost Master", title_zh: "双喷连击大师", goal: "Execute 2 Double-Boosts in Drift Lab", goal_zh: "在练习场完成 2 次双喷", target_val: 2 },
-    LicenseExamDef { id: "l2_2", tier: LicenseTier::L2, track_id: "shanghai_bund", mode: RaceMode::CheckpointRush, title: "Bund Hot Gate x6", title_zh: "外滩卡点 6 门冲刺", goal: "Clear at least 6 Hot Gates", goal_zh: "卡点赛连续冲过至少 6 道检查门", target_val: 6 },
-    LicenseExamDef { id: "l2_3", tier: LicenseTier::L2, track_id: "shanghai_bund", mode: RaceMode::Knockout, title: "Shanghai Knockout Win", title_zh: "上海末位淘汰夺冠", goal: "Finish 1st in Knockout Race", goal_zh: "在末位淘汰赛中获得第 1 名", target_val: 1 },
-
-    LicenseExamDef { id: "l1_1", tier: LicenseTier::L1, track_id: "drift_lab", mode: RaceMode::DriftLab, title: "Cut & Drag Drift", title_zh: "断位与拖漂进阶", goal: "Execute 1 Cut-Drift and 1 Drag-Drift", goal_zh: "在练习场完成断位漂与拖漂各 1 次", target_val: 2 },
-    LicenseExamDef { id: "l1_2", tier: LicenseTier::L1, track_id: "shanghai_bund", mode: RaceMode::TimeAttack, title: "Bund Silver Pace", title_zh: "外滩银牌圈速", goal: "Beat Silver time on Shanghai Bund", goal_zh: "在上海外滩计时赛达到银牌成绩", target_val: 80_000 },
-    LicenseExamDef { id: "l1_3", tier: LicenseTier::L1, track_id: "shanghai_bund", mode: RaceMode::CityF1GP, title: "F1 Street GP Podium", title_zh: "F1 城市大奖赛登台", goal: "Finish Top 2 in City F1 GP (w/ Pit Stop)", goal_zh: "完成进站换胎并在 F1 大奖赛夺得前 2 名", target_val: 2 },
-
-    LicenseExamDef { id: "pro_1", tier: LicenseTier::Pro, track_id: "shanghai_bund", mode: RaceMode::TimeAttack, title: "Water Cup Discipline", title_zh: "秋名水杯不洒挑战", goal: "Finish Bund 2 laps with Water >= 65%", goal_zh: "水杯余量 ≥65% 跑完上海外滩 2 圈", target_val: 65 },
-    LicenseExamDef { id: "pro_2", tier: LicenseTier::Pro, track_id: "shanghai_bund", mode: RaceMode::TimeAttack, title: "Bund Gold Legend", title_zh: "外滩金牌车神考", goal: "Beat Gold time on Shanghai Bund", goal_zh: "在上海外滩计时赛达成金牌纪录", target_val: 72_000 },
+    LicenseExamDef {
+        id: "l3_1",
+        tier: LicenseTier::L3,
+        track_id: "drift_lab",
+        mode: RaceMode::DriftLab,
+        title: "Drift & Mini-Boost x3",
+        title_zh: "基础漂移与小喷 ×3",
+        goal: "Execute 3 Mini-Boosts in Drift Lab",
+        goal_zh: "在练习场完成 3 次漂移小喷",
+        target_val: 3,
+    },
+    LicenseExamDef {
+        id: "l3_2",
+        tier: LicenseTier::L3,
+        track_id: "drift_lab",
+        mode: RaceMode::TimeAttack,
+        title: "Clean 2-Lap Circuit",
+        title_zh: "练习场 2 圈完赛",
+        goal: "Finish 2 laps under 72.0s",
+        goal_zh: "72 秒内跑完练习场 2 圈",
+        target_val: 72_000,
+    },
+    LicenseExamDef {
+        id: "l3_3",
+        tier: LicenseTier::L3,
+        track_id: "shanghai_bund",
+        mode: RaceMode::TimeAttack,
+        title: "Bund Street Sprint",
+        title_zh: "外滩街道冲刺",
+        goal: "Finish 2 laps under 88.0s",
+        goal_zh: "88 秒内跑完上海外滩 2 圈",
+        target_val: 88_000,
+    },
+    LicenseExamDef {
+        id: "l2_1",
+        tier: LicenseTier::L2,
+        track_id: "drift_lab",
+        mode: RaceMode::DriftLab,
+        title: "Double-Boost Master",
+        title_zh: "双喷连击大师",
+        goal: "Execute 2 Double-Boosts in Drift Lab",
+        goal_zh: "在练习场完成 2 次双喷",
+        target_val: 2,
+    },
+    LicenseExamDef {
+        id: "l2_2",
+        tier: LicenseTier::L2,
+        track_id: "shanghai_bund",
+        mode: RaceMode::CheckpointRush,
+        title: "Bund Hot Gate x6",
+        title_zh: "外滩卡点 6 门冲刺",
+        goal: "Clear at least 6 Hot Gates",
+        goal_zh: "卡点赛连续冲过至少 6 道检查门",
+        target_val: 6,
+    },
+    LicenseExamDef {
+        id: "l2_3",
+        tier: LicenseTier::L2,
+        track_id: "shanghai_bund",
+        mode: RaceMode::Knockout,
+        title: "Shanghai Knockout Win",
+        title_zh: "上海末位淘汰夺冠",
+        goal: "Finish 1st in Knockout Race",
+        goal_zh: "在末位淘汰赛中获得第 1 名",
+        target_val: 1,
+    },
+    LicenseExamDef {
+        id: "l1_1",
+        tier: LicenseTier::L1,
+        track_id: "drift_lab",
+        mode: RaceMode::DriftLab,
+        title: "Cut & Drag Drift",
+        title_zh: "断位与拖漂进阶",
+        goal: "Execute 1 Cut-Drift and 1 Drag-Drift",
+        goal_zh: "在练习场完成断位漂与拖漂各 1 次",
+        target_val: 2,
+    },
+    LicenseExamDef {
+        id: "l1_2",
+        tier: LicenseTier::L1,
+        track_id: "shanghai_bund",
+        mode: RaceMode::TimeAttack,
+        title: "Bund Silver Pace",
+        title_zh: "外滩银牌圈速",
+        goal: "Beat Silver time on Shanghai Bund",
+        goal_zh: "在上海外滩计时赛达到银牌成绩",
+        target_val: 80_000,
+    },
+    LicenseExamDef {
+        id: "l1_3",
+        tier: LicenseTier::L1,
+        track_id: "shanghai_bund",
+        mode: RaceMode::CityF1GP,
+        title: "F1 Street GP Podium",
+        title_zh: "F1 城市大奖赛登台",
+        goal: "Finish Top 2 in City F1 GP (w/ Pit Stop)",
+        goal_zh: "完成进站换胎并在 F1 大奖赛夺得前 2 名",
+        target_val: 2,
+    },
+    LicenseExamDef {
+        id: "pro_1",
+        tier: LicenseTier::Pro,
+        track_id: "shanghai_bund",
+        mode: RaceMode::TimeAttack,
+        title: "Water Cup Discipline",
+        title_zh: "秋名水杯不洒挑战",
+        goal: "Finish Bund 2 laps with Water >= 65%",
+        goal_zh: "水杯余量 ≥65% 跑完上海外滩 2 圈",
+        target_val: 65,
+    },
+    LicenseExamDef {
+        id: "pro_2",
+        tier: LicenseTier::Pro,
+        track_id: "shanghai_bund",
+        mode: RaceMode::TimeAttack,
+        title: "Bund Gold Legend",
+        title_zh: "外滩金牌车神考",
+        goal: "Beat Gold time on Shanghai Bund",
+        goal_zh: "在上海外滩计时赛达成金牌纪录",
+        target_val: 72_000,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,7 +578,7 @@ pub struct RaceOutcome {
 
 #[derive(Clone, Debug)]
 pub struct TourState {
-    pub round: usize, // 0, 1, 2
+    pub round: usize,     // 0, 1, 2
     pub scores: [u32; 4], // Player, AI1, AI2, AI3
 }
 
@@ -492,6 +610,15 @@ pub struct RaceSession {
     pub ghost_cursor: Option<GhostCursor>,
     pub ghost_racer_idx: Option<usize>,
     pub banner: Option<(String, f32)>,
+    /// Sector splits (TBD §03 Time Attack): the lap is cut into thirds.
+    pub sector_idx: u8,
+    pub sector_mark_s: f32,
+    /// Best sector times from the save (0 = none yet), compared live.
+    pub ref_sectors: [u32; 3],
+    /// Best sector times driven this session, saved after Time Attack.
+    pub best_sectors: [u32; 3],
+    /// Last split: (sector 1..=3, time ms, delta vs. reference ms, seconds left on screen).
+    pub split: Option<(u8, u32, Option<i32>, f32)>,
     pub outcome: Option<RaceOutcome>,
     pub applied_to_save: bool,
     pub cam_shake: f32,
@@ -508,6 +635,7 @@ impl RaceSession {
         tour: Option<TourState>,
     ) -> Self {
         let track_def = reg.track(track_id).clone();
+        let ref_sectors = save.records.get(track_id).map_or([0; 3], |r| r.best_sectors);
         let kit = reg.kit(&track_def.kit);
         let track = TrackGeom::build(&track_def, kit);
         let class = save.license.speed_class();
@@ -524,7 +652,11 @@ impl RaceSession {
             (RaceMode::DriftLab, _) => (RaceMode::DriftLab, F1Phase::None, 99),
             (RaceMode::CheckpointRush, _) => (RaceMode::CheckpointRush, F1Phase::None, 99),
             (RaceMode::Knockout, _) => (RaceMode::Knockout, F1Phase::None, 3),
-            (RaceMode::TimeAttack, _) => (RaceMode::TimeAttack, F1Phase::None, if exam_id.is_some() { 2 } else { track_def.default_laps }),
+            (RaceMode::TimeAttack, _) => (
+                RaceMode::TimeAttack,
+                F1Phase::None,
+                if exam_id.is_some() { 2 } else { track_def.default_laps },
+            ),
             (RaceMode::Tournament, None) => (RaceMode::CheckpointRush, F1Phase::None, 99),
         };
 
@@ -538,7 +670,16 @@ impl RaceSession {
             RaceMode::Knockout | RaceMode::CityF1GP if f1_phase != F1Phase::Qualifying => -2.6,
             _ => 0.0,
         };
-        racers.push(Racer::spawn(0, "YOU".into(), AiStyle::Player, &kart, &vdef, &track, player_start_s, player_lat));
+        racers.push(Racer::spawn(
+            0,
+            "YOU".into(),
+            AiStyle::Player,
+            &kart,
+            &vdef,
+            &track,
+            player_start_s,
+            player_lat,
+        ));
 
         let mut ghost_cursor = None;
         let mut ghost_racer_idx = None;
@@ -547,7 +688,16 @@ impl RaceSession {
                 if !rec.pb_ghost.is_empty() {
                     let tape = GhostTape::from_bytes(&rec.pb_ghost);
                     if !tape.runs.is_empty() {
-                        let mut g = Racer::spawn(1, "PB GHOST".into(), AiStyle::Ghost, &kart, &vdef, &track, player_start_s, 0.0);
+                        let mut g = Racer::spawn(
+                            1,
+                            "PB GHOST".into(),
+                            AiStyle::Ghost,
+                            &kart,
+                            &vdef,
+                            &track,
+                            player_start_s,
+                            0.0,
+                        );
                         g.paint_hex = "#38BDF8".into();
                         ghost_racer_idx = Some(racers.len());
                         racers.push(g);
@@ -596,6 +746,11 @@ impl RaceSession {
                 None
             },
             outcome: None,
+            sector_idx: 0,
+            sector_mark_s: 0.0,
+            ref_sectors,
+            best_sectors: [0; 3],
+            split: None,
             applied_to_save: false,
             cam_shake: 0.0,
             fov_kick: 0.0,
@@ -651,7 +806,10 @@ impl RaceSession {
     }
 
     pub fn active_racer_count(&self) -> usize {
-        self.racers.iter().filter(|r| r.style != AiStyle::Ghost && !r.eliminated).count()
+        self.racers
+            .iter()
+            .filter(|r| r.style != AiStyle::Ghost && !r.eliminated)
+            .count()
     }
 
     /// Computes clean arcade steering & PopKart drift input for AI or Autopilot.
@@ -714,7 +872,15 @@ impl RaceSession {
         };
         let nitro = r.nitro_bottles > 0 && r.nitro_active_t <= 0.0 && err.abs() < 0.22 && r.speed > 28.0;
         let drs = r.drs_available;
-        RaceInput { steer, throttle, brake: false, drift, nitro, reset: false, drs }
+        RaceInput {
+            steer,
+            throttle,
+            brake: false,
+            drift,
+            nitro,
+            reset: false,
+            drs,
+        }
     }
 
     /// Advances simulation by exactly one deterministic 120 Hz step (`SIM_DT`).
@@ -725,6 +891,12 @@ impl RaceSession {
         }
         self.tick = self.tick.wrapping_add(1);
         self.cam_shake = (self.cam_shake - SIM_DT * 2.8).max(0.0);
+        if let Some((_, _, _, ref mut t)) = self.split {
+            *t -= SIM_DT;
+            if *t <= 0.0 {
+                self.split = None;
+            }
+        }
         if let Some((_, ref mut t)) = self.banner {
             *t -= SIM_DT;
             if *t <= 0.0 {
@@ -859,7 +1031,9 @@ impl RaceSession {
 
         // 1. Check launch boost window right after GO!
         if !self.racers[idx].launch_checked {
-            if self.race_time_s <= 0.35 && (inp.throttle && (!self.racers[idx].prev_throttle || self.racers[idx].launch_armed)) {
+            if self.race_time_s <= 0.35
+                && (inp.throttle && (!self.racers[idx].prev_throttle || self.racers[idx].launch_armed))
+            {
                 self.racers[idx].launch_checked = true;
                 let bonus = 0.28 + self.racers[idx].vehicle_def.physics.launch_bonus * 0.45;
                 self.racers[idx].mini_boost_t = 0.85;
@@ -942,7 +1116,8 @@ impl RaceSession {
         // DRS zone check
         let in_drs = eff_mode == RaceMode::CityF1GP && self.track.in_drs_zone(self.racers[idx].s);
         self.racers[idx].drs_available = in_drs && (self.f1_phase == F1Phase::Qualifying || within_1s);
-        if self.racers[idx].drs_available && (inp.drs || inp.nitro || (self.f1_phase == F1Phase::Qualifying && inp.throttle)) {
+        // TBD §01: DRS opens by itself in a DRS zone within 1.0 s of the car ahead.
+        if self.racers[idx].drs_available {
             if !self.racers[idx].drs_active {
                 self.racers[idx].trigger_tech(Technique::Drs);
             }
@@ -986,9 +1161,19 @@ impl RaceSession {
         }
 
         // Fire Mini-Boost or Double-Boost on throttle tap (or auto-assist in Novice mode)
-        let fire_tap = throttle_edge || (is_player && self.novice_assist && inp.throttle && self.racers[idx].mini_window > 0.0 && self.racers[idx].mini_window < 0.34);
+        let fire_tap = throttle_edge
+            || (is_player
+                && self.novice_assist
+                && inp.throttle
+                && self.racers[idx].mini_window > 0.0
+                && self.racers[idx].mini_window < 0.34);
         if self.racers[idx].mini_window > 0.0 && fire_tap {
-            let water_bonus = if self.racers[idx].vehicle_def.passive == "tofu_water_cup" && self.racers[idx].water_level > 0.6 { 0.04 } else { 0.0 };
+            let water_bonus =
+                if self.racers[idx].vehicle_def.passive == "tofu_water_cup" && self.racers[idx].water_level > 0.6 {
+                    0.04
+                } else {
+                    0.0
+                };
             self.racers[idx].mini_window = 0.0;
             self.racers[idx].mini_boost_t = 0.56;
             self.racers[idx].mini_boost_power = 0.18 + water_bonus;
@@ -1031,7 +1216,9 @@ impl RaceSession {
             self.racers[idx].add_nitro(charge_gain * SIM_DT);
 
             // Cut-Drift: quick counter-steer after >=0.28s cancels slide cleanly with bonus gauge + double-boost
-            let counter_steered = steer_f != 0.0 && steer_f.signum() == -self.racers[idx].drift_dir && self.racers[idx].drift_time >= 0.28;
+            let counter_steered = steer_f != 0.0
+                && steer_f.signum() == -self.racers[idx].drift_dir
+                && self.racers[idx].drift_time >= 0.28;
             if counter_steered {
                 self.racers[idx].drifting = false;
                 self.racers[idx].add_nitro(0.14);
@@ -1061,7 +1248,11 @@ impl RaceSession {
         if self.racers[idx].drifting {
             let dir = self.racers[idx].drift_dir; // +1 right, -1 left
             let mod_steer = if steer_f.signum() == dir { 1.24 } else { 0.72 };
-            let drag_wide = if self.racers[idx].nitro_active_t > 0.0 { 0.84 } else { 1.0 };
+            let drag_wide = if self.racers[idx].nitro_active_t > 0.0 {
+                0.84
+            } else {
+                1.0
+            };
             let yaw_rate = -dir * base_turn * 1.16 * mod_steer * drag_wide * speed_factor;
             self.racers[idx].heading = wrap_angle(self.racers[idx].heading + yaw_rate * SIM_DT);
             let target_slip = -dir * (0.44 + if steer_f.signum() == dir { 0.14 } else { -0.06 });
@@ -1133,7 +1324,9 @@ impl RaceSession {
         self.racers[idx].wheel_spin += self.racers[idx].speed * SIM_DT * 2.4;
 
         // 8. Project onto 3D spline road, apply road elevation, Pit Lane allowance, & Wall-Slide physics
-        let (new_hint, seg, lat) = self.track.project(self.racers[idx].pos, Some(self.racers[idx].seg_hint));
+        let (new_hint, seg, lat) = self
+            .track
+            .project(self.racers[idx].pos, Some(self.racers[idx].seg_hint));
         self.racers[idx].seg_hint = new_hint;
         self.racers[idx].pos.y = seg.pos.y + lat * seg.bank_rad.sin() * 0.3;
 
@@ -1163,7 +1356,8 @@ impl RaceSession {
                 } else {
                     self.racers[idx].speed *= 1.0 - (1.0 - self.racers[idx].stats.wall_keep) * 1.8 * SIM_DT;
                 }
-                self.racers[idx].heading = wrap_angle(self.racers[idx].heading + wrap_angle(seg_yaw - self.racers[idx].heading) * 0.42);
+                self.racers[idx].heading =
+                    wrap_angle(self.racers[idx].heading + wrap_angle(seg_yaw - self.racers[idx].heading) * 0.42);
                 self.racers[idx].wall_sliding = true;
                 self.racers[idx].wall_slide_count += 1;
                 if is_player && self.tick % 24 == 0 {
@@ -1213,7 +1407,11 @@ impl RaceSession {
         self.racers[idx].lateral = lat;
 
         // Detect forward finish-line crossing (s wraps from near total_len to near 0)
-        if prev_s > track_len * 0.78 && cur_s < track_len * 0.22 && self.race_time_s > 2.5 {
+        let finished_lap = prev_s > track_len * 0.78 && cur_s < track_len * 0.22 && self.race_time_s > 2.5;
+        if is_player && !matches!(self.effective_mode(), RaceMode::DriftLab | RaceMode::CheckpointRush) {
+            self.track_sectors(prev_s, cur_s, track_len, finished_lap);
+        }
+        if finished_lap {
             self.racers[idx].lap += 1;
             if is_player {
                 // Respawn coins each lap
@@ -1224,25 +1422,39 @@ impl RaceSession {
             }
         }
         let completed_laps = self.racers[idx].lap.saturating_sub(1) as f32;
-        self.racers[idx].total_progress = completed_laps * track_len + if self.race_time_s < 1.5 && cur_s > track_len * 0.75 {
-            cur_s - track_len
-        } else {
-            cur_s
-        };
+        self.racers[idx].total_progress = completed_laps * track_len
+            + if self.race_time_s < 1.5 && cur_s > track_len * 0.75 {
+                cur_s - track_len
+            } else {
+                cur_s
+            };
 
         // 9. Spawn visual particles (sparks, drift smoke, nitro flames, Clunker white engine smoke!)
         if !is_ghost && self.particles.len() < 110 {
             let ppos = self.racers[idx].pos;
-            let back = v3(-self.racers[idx].visual_yaw.sin(), 0.0, -self.racers[idx].visual_yaw.cos());
+            let back = v3(
+                -self.racers[idx].visual_yaw.sin(),
+                0.0,
+                -self.racers[idx].visual_yaw.cos(),
+            );
             if self.racers[idx].drifting && self.tick % 3 == 0 {
                 let is_blue = self.racers[idx].drift_time > 0.45;
                 self.particles.push(Particle {
                     pos: ppos + back * 1.05 + v3(0.0, 0.22, 0.0),
-                    vel: back * 3.5 + v3((self.tick as f32 * 0.7).sin() * 1.5, 1.4, (self.tick as f32 * 0.9).cos() * 1.5),
+                    vel: back * 3.5
+                        + v3(
+                            (self.tick as f32 * 0.7).sin() * 1.5,
+                            1.4,
+                            (self.tick as f32 * 0.9).cos() * 1.5,
+                        ),
                     life: 0.30,
                     max_life: 0.30,
                     size: if is_blue { 0.24 } else { 0.19 },
-                    kind: if is_blue { ParticleKind::Spark } else { ParticleKind::DriftSmoke },
+                    kind: if is_blue {
+                        ParticleKind::Spark
+                    } else {
+                        ParticleKind::DriftSmoke
+                    },
                 });
             }
             if self.racers[idx].nitro_active_t > 0.0 && self.tick % 2 == 0 {
@@ -1261,7 +1473,11 @@ impl RaceSession {
                     self.racers[idx].clunker_smoke_cd = 0.14;
                     self.particles.push(Particle {
                         pos: ppos + back * 0.4 + v3(0.0, 0.85, 0.0),
-                        vel: v3(((self.tick % 7) as f32 - 3.0) * 0.3, 2.6, ((self.tick % 5) as f32 - 2.0) * 0.3),
+                        vel: v3(
+                            ((self.tick % 7) as f32 - 3.0) * 0.3,
+                            2.6,
+                            ((self.tick % 5) as f32 - 2.0) * 0.3,
+                        ),
                         life: 0.75,
                         max_life: 0.75,
                         size: 0.38,
@@ -1334,7 +1550,13 @@ impl RaceSession {
 
         // Knockout: eliminate last-place racer at end of Lap 1 and Lap 2
         if eff_mode == RaceMode::Knockout {
-            let max_lap = self.racers.iter().filter(|r| !r.eliminated).map(|r| r.lap).max().unwrap_or(1);
+            let max_lap = self
+                .racers
+                .iter()
+                .filter(|r| !r.eliminated)
+                .map(|r| r.lap)
+                .max()
+                .unwrap_or(1);
             let alive = self.active_racer_count();
             if (max_lap == 2 && alive > 3) || (max_lap == 3 && alive > 2) {
                 if let Some((worst_i, _)) = self
@@ -1342,7 +1564,11 @@ impl RaceSession {
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| r.style != AiStyle::Ghost && !r.eliminated)
-                    .min_by(|a, b| a.1.total_progress.partial_cmp(&b.1.total_progress).unwrap_or(std::cmp::Ordering::Equal))
+                    .min_by(|a, b| {
+                        a.1.total_progress
+                            .partial_cmp(&b.1.total_progress)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
                 {
                     self.racers[worst_i].eliminated = true;
                     let nm = self.racers[worst_i].name.clone();
@@ -1377,7 +1603,10 @@ impl RaceSession {
         if p_lap > self.total_laps {
             let mut place = self.player_place();
             // F1 GP mandatory pit-stop penalty (+1 place if player skipped pit stop!)
-            if eff_mode == RaceMode::CityF1GP && self.f1_phase == F1Phase::GrandPrix && self.racers[0].pit_stops_done == 0 {
+            if eff_mode == RaceMode::CityF1GP
+                && self.f1_phase == F1Phase::GrandPrix
+                && self.racers[0].pit_stops_done == 0
+            {
                 place = (place + 1).min(self.active_racer_count());
                 self.banner = Some(("NO PIT STOP PENALTY (+1 PLACE) · 未进站罚时!".into(), 3.0));
             }
@@ -1479,13 +1708,29 @@ impl RaceSession {
 
         let mode_prize = match eff_mode {
             RaceMode::DriftLab => 120,
-            RaceMode::TimeAttack => match medal { 3 => 360, 2 => 260, 1 => 180, _ => 110 },
+            RaceMode::TimeAttack => match medal {
+                3 => 360,
+                2 => 260,
+                1 => 180,
+                _ => 110,
+            },
             RaceMode::CheckpointRush => 90 + self.rush_gates * 45,
-            RaceMode::Knockout => match place { 1 => 420, 2 => 260, _ => 140 },
-            RaceMode::CityF1GP => match place { 1 => 620, 2 => 400, 3 => 260, _ => 160 },
+            RaceMode::Knockout => match place {
+                1 => 420,
+                2 => 260,
+                _ => 140,
+            },
+            RaceMode::CityF1GP => match place {
+                1 => 620,
+                2 => 400,
+                3 => 260,
+                _ => 160,
+            },
             RaceMode::Tournament => 300,
         };
-        let style_bonus = (self.racers[0].mini_count * 10 + self.racers[0].double_count * 25 + self.racers[0].cut_count * 20).min(180);
+        let style_bonus =
+            (self.racers[0].mini_count * 10 + self.racers[0].double_count * 25 + self.racers[0].cut_count * 20)
+                .min(180);
         let mut total_coins = mode_prize + self.racers[0].coins_collected + style_bonus;
 
         // Tournament points update
@@ -1515,9 +1760,15 @@ impl RaceSession {
         let (headline, headline_zh) = if let Some(_) = exam_passed {
             ("LICENSE EXAM PASSED!".into(), "驾照考核通过!".into())
         } else if eff_mode == RaceMode::CheckpointRush {
-            (format!("HOT GATE RANK {rush_rank}!"), format!("卡点赛评级 {rush_rank}!"))
+            (
+                format!("HOT GATE RANK {rush_rank}!"),
+                format!("卡点赛评级 {rush_rank}!"),
+            )
         } else if won {
-            (format!("FINISH P{place} · VICTORY!"), format!("完赛 第{place}名 · 冠军!"))
+            (
+                format!("FINISH P{place} · VICTORY!"),
+                format!("完赛 第{place}名 · 冠军!"),
+            )
         } else {
             (format!("FINISHED P{place}"), format!("完赛 第{place}名"))
         };
@@ -1565,6 +1816,11 @@ impl RaceSession {
                 out.new_pb = true;
             }
             rec.best_medal = rec.best_medal.max(out.medal);
+            for (saved, now) in rec.best_sectors.iter_mut().zip(self.best_sectors) {
+                if now > 0 && (*saved == 0 || now < *saved) {
+                    *saved = now;
+                }
+            }
         } else if eff == RaceMode::CheckpointRush {
             if out.gates_cleared > rec.best_rush_gates {
                 rec.best_rush_gates = out.gates_cleared;
@@ -1583,6 +1839,37 @@ impl RaceSession {
             out.license_promoted = save.check_license_promotion();
         }
         save.persist();
+    }
+
+    /// Records a split when the player crosses a third of the lap.
+    fn track_sectors(&mut self, prev_s: f32, cur_s: f32, len: f32, finished_lap: bool) {
+        let k = if finished_lap {
+            if self.sector_idx != 2 {
+                // A reset skipped a sector line: start the next lap clean.
+                self.sector_idx = 0;
+                self.sector_mark_s = self.race_time_s;
+                return;
+            }
+            2
+        } else if self.sector_idx < 2 {
+            let bound = len * (self.sector_idx as f32 + 1.0) / 3.0;
+            if !(prev_s < bound && cur_s >= bound && cur_s - prev_s < len * 0.2) {
+                return;
+            }
+            self.sector_idx
+        } else {
+            return;
+        };
+        let ms = ((self.race_time_s - self.sector_mark_s) * 1000.0).round().max(0.0) as u32;
+        self.sector_mark_s = self.race_time_s;
+        let r = self.ref_sectors[k as usize];
+        let delta = (r > 0).then(|| ms as i32 - r as i32);
+        let best = &mut self.best_sectors[k as usize];
+        if *best == 0 || ms < *best {
+            *best = ms;
+        }
+        self.split = Some((k + 1, ms, delta, 3.0));
+        self.sector_idx = (k + 1) % 3;
     }
 
     fn step_particles(&mut self, dt: f32) {
@@ -1613,14 +1900,22 @@ mod tests {
         let mut sim = RaceSession::new(&reg, &save, RaceMode::DriftLab, "drift_lab", None, None);
 
         // Accelerate to drift speed
-        let gas = RaceInput { throttle: true, ..Default::default() };
+        let gas = RaceInput {
+            throttle: true,
+            ..Default::default()
+        };
         for _ in 0..180 {
             sim.step(gas, &reg);
         }
         assert!(sim.player().speed > 28.0);
 
         // Drift right for 0.36s -> charges nitro & arms Cut-Drift (>= 0.28s) + double boost
-        let drift_r = RaceInput { throttle: true, steer: 1, drift: true, ..Default::default() };
+        let drift_r = RaceInput {
+            throttle: true,
+            steer: 1,
+            drift: true,
+            ..Default::default()
+        };
         for _ in 0..44 {
             sim.step(drift_r, &reg);
         }
@@ -1628,7 +1923,12 @@ mod tests {
         assert!(sim.player().nitro_gauge > 0.08 || sim.player().nitro_bottles > 0);
 
         // Counter-steer left -> triggers Cut-Drift + opens mini & double boost windows
-        let cut = RaceInput { throttle: true, steer: -1, drift: true, ..Default::default() };
+        let cut = RaceInput {
+            throttle: true,
+            steer: -1,
+            drift: true,
+            ..Default::default()
+        };
         sim.step(cut, &reg);
         assert!(!sim.player().drifting);
         assert_eq!(sim.player().cut_count, 1);
@@ -1653,22 +1953,30 @@ mod tests {
         for _ in 0..10 {
             sim.step(drift_r, &reg);
         }
-        let drag = RaceInput { throttle: true, steer: 1, drift: true, nitro: true, ..Default::default() };
+        let drag = RaceInput {
+            throttle: true,
+            steer: 1,
+            drift: true,
+            nitro: true,
+            ..Default::default()
+        };
         sim.step(drag, &reg);
         assert_eq!(sim.player().drag_count, 1);
         assert!(sim.player().nitro_active_t > 1.0);
     }
 
     #[test]
-    fn ghost_replay_is_bit_exact_across_3000_ticks() {
+    fn ghost_replay_is_bit_exact_across_10000_ticks() {
         let reg = Registry::load().unwrap();
         let save = SaveData::fresh(&reg);
         let mut s1 = RaceSession::new(&reg, &save, RaceMode::TimeAttack, "shanghai_bund", None, None);
         s1.countdown_t = 0.0;
-        for _ in 0..3000 {
+        for _ in 0..10_000 {
             let inp = s1.autopilot_input(0);
             s1.step(inp, &reg);
-            if s1.outcome.is_some() { break; }
+            if s1.outcome.is_some() {
+                break;
+            }
         }
         let bytes = s1.recorder.to_bytes();
         assert!(!bytes.is_empty());
@@ -1676,10 +1984,12 @@ mod tests {
         let mut s2 = RaceSession::new(&reg, &save, RaceMode::TimeAttack, "shanghai_bund", None, None);
         s2.countdown_t = 0.0;
         let mut cur = GhostCursor::new(GhostTape::from_bytes(&bytes));
-        for _ in 0..3000 {
+        for _ in 0..10_000 {
             let inp = cur.next();
             s2.step(inp, &reg);
-            if s2.outcome.is_some() { break; }
+            if s2.outcome.is_some() {
+                break;
+            }
         }
         let diff = (s1.player().pos - s2.player().pos).len();
         assert!(diff < 1e-4, "ghost diverged by {diff}");
@@ -1694,7 +2004,9 @@ mod tests {
         for _ in 0..35_000 {
             let inp = sim.autopilot_input(0);
             sim.step(inp, &reg);
-            if sim.outcome.is_some() { break; }
+            if sim.outcome.is_some() {
+                break;
+            }
         }
         assert!(
             sim.outcome.is_some(),
@@ -1707,6 +2019,115 @@ mod tests {
             sim.player().lateral,
             sim.player().pit_stops_done
         );
-        assert!(sim.player().pit_stops_done >= 1, "autopilot should execute mandatory pit stop");
+        assert!(
+            sim.player().pit_stops_done >= 1,
+            "autopilot should execute mandatory pit stop"
+        );
+    }
+
+    #[test]
+    fn upgrades_make_a_measurable_difference() {
+        use crate::economy::UpgradeSlot;
+        let reg = Registry::load().unwrap();
+        let stock = SaveData::fresh(&reg);
+        let mut tuned = stock.clone();
+        for slot in UpgradeSlot::ALL {
+            tuned.active_kart_mut().upgrades.set(slot, 4);
+        }
+        let def = reg.vehicle(&stock.active_kart().vehicle_id).clone();
+        let (a, b) = (stock.active_kart().computed(&def), tuned.active_kart().computed(&def));
+        assert!(b.speed_mult > a.speed_mult, "engine raises top speed");
+        assert!(b.charge_mult > a.charge_mult, "drift chip raises charge");
+        assert!(b.nitro_dur_s > a.nitro_dur_s, "nitro tank lengthens N2O");
+        assert!(b.wall_keep >= a.wall_keep, "tyres never lose wall-slide speed");
+
+        let run = |save: &SaveData| {
+            let mut sim = RaceSession::new(&reg, save, RaceMode::TimeAttack, "shanghai_bund", None, None);
+            sim.countdown_t = 0.0;
+            for _ in 0..1500 {
+                let inp = sim.autopilot_input(0);
+                sim.step(inp, &reg);
+            }
+            sim.player().total_progress
+        };
+        let (pa, pb) = (run(&stock), run(&tuned));
+        assert!(
+            pb > pa * 1.02,
+            "tuned kart should cover more track ({pb:.1} vs {pa:.1})"
+        );
+    }
+
+    #[test]
+    fn wall_slide_keeps_speed_instead_of_stopping() {
+        let reg = Registry::load().unwrap();
+        let save = SaveData::fresh(&reg);
+        let mut sim = RaceSession::new(&reg, &save, RaceMode::TimeAttack, "shanghai_bund", None, None);
+        sim.countdown_t = 0.0;
+        let seg = sim.track.segs[60];
+        sim.racers[0].pos = seg.pos + seg.right * (seg.half_width + 0.4);
+        sim.racers[0].heading = seg.fwd.x.atan2(seg.fwd.z) + 0.15;
+        sim.racers[0].speed = 30.0;
+        let gas = RaceInput {
+            throttle: true,
+            ..Default::default()
+        };
+        sim.step(gas, &reg);
+        assert!(sim.player().wall_sliding, "a glancing hit should slide along the wall");
+        assert!(
+            sim.player().speed > 30.0 * 0.85,
+            "slide kept {:.1} of 30",
+            sim.player().speed
+        );
+    }
+
+    #[test]
+    fn drs_opens_by_itself_in_f1_qualifying() {
+        let reg = Registry::load().unwrap();
+        let save = SaveData::fresh(&reg);
+        let mut sim = RaceSession::new(&reg, &save, RaceMode::CityF1GP, "shanghai_bund", None, None);
+        sim.countdown_t = 0.0;
+        let mut opened = false;
+        for _ in 0..8000 {
+            let mut inp = sim.autopilot_input(0);
+            inp.drs = false;
+            inp.nitro = false;
+            sim.step(inp, &reg);
+            opened |= sim.player().drs_active;
+            if opened || sim.f1_phase != F1Phase::Qualifying {
+                break;
+            }
+        }
+        assert!(opened, "DRS should open in the zone without any button");
+    }
+
+    #[test]
+    fn time_attack_records_and_saves_three_sector_splits() {
+        let reg = Registry::load().unwrap();
+        let mut save = SaveData::fresh(&reg);
+        let mut sim = RaceSession::new(&reg, &save, RaceMode::TimeAttack, "shanghai_bund", None, None);
+        sim.countdown_t = 0.0;
+        let mut seen = Vec::new();
+        let mut last = None;
+        for _ in 0..40_000 {
+            let inp = sim.autopilot_input(0);
+            sim.step(inp, &reg);
+            if let Some((k, ms, _, _)) = sim.split {
+                if last != Some((k, ms)) {
+                    seen.push(k);
+                    last = Some((k, ms));
+                }
+            }
+            if sim.outcome.is_some() {
+                break;
+            }
+        }
+        assert!(sim.outcome.is_some(), "autopilot should finish");
+        assert!(seen.len() >= 6 && seen[..3] == [1, 2, 3], "splits in order: {seen:?}");
+        assert!(sim.best_sectors.iter().all(|&ms| ms > 1000), "{:?}", sim.best_sectors);
+        let best = sim.best_sectors;
+        sim.apply_outcome_to_save(&mut save);
+        assert_eq!(save.records["shanghai_bund"].best_sectors, best);
+        let next = RaceSession::new(&reg, &save, RaceMode::TimeAttack, "shanghai_bund", None, None);
+        assert_eq!(next.ref_sectors, best);
     }
 }
