@@ -1,6 +1,6 @@
 id = "io.github.idy.citycart"
 name = "CityCart"
-version = "0.1.1"
+version = "0.2.0"
 kind = "app"
 category = "game"
 subcategories = ["racing", "arcade"]
@@ -15,6 +15,7 @@ screenshots = [
     "docs/screenshots/title.png",
     "docs/screenshots/race.png",
     "docs/screenshots/garage.png",
+    "docs/screenshots/modes.png",
     "docs/screenshots/rush.png",
     "docs/screenshots/f1.png",
     "docs/screenshots/license.png",
@@ -35,48 +36,48 @@ zh-CN = "store/about.zh-CN.md"
 
 [[controls]]
 button = "dpad"
-action = "Steer kart and navigate menus (left stick also steers)"
-actions = { zh-CN = "转向与菜单选择（左摇杆同步支持转向）" }
+action = "Steer (left stick too) and move through menus"
+actions = { zh-CN = "转向（左摇杆同样可以），菜单中移动选择" }
 
 [[controls]]
 button = "a"
-action = "Accelerate, tap for mini/double boost, or confirm"
-actions = { zh-CN = "油门、松点触发小喷/双喷，或确认选择" }
-
-[[controls]]
-button = "b"
-action = "Drift / cut-drift while racing, or go back in menus"
-actions = { zh-CN = "漂移/断位漂移，或在菜单中返回" }
-
-[[controls]]
-button = "x"
-action = "Fire N2O nitro boost or activate DRS"
-actions = { zh-CN = "释放氮气 N2O 或开启 DRS" }
-
-[[controls]]
-button = "y"
-action = "Reset kart onto center line"
-actions = { zh-CN = "赛道快速复位" }
-
-[[controls]]
-button = "l"
-action = "Drift / cut-drift (shoulder) or rotate garage camera left"
-actions = { zh-CN = "肩键漂移/断位，或车库视角左旋" }
+action = "Accelerate (release and tap again for mini/double boost) or confirm"
+actions = { zh-CN = "油门（松开再点触发小喷/双喷），菜单中确认" }
 
 [[controls]]
 button = "r"
-action = "Fire N2O / DRS (shoulder) or rotate garage camera right"
-actions = { zh-CN = "肩键氮气/DRS，或车库视角右旋" }
+action = "Drift; counter-steer and tap again to cut-drift"
+actions = { zh-CN = "漂移；反打方向再点一下断位" }
+
+[[controls]]
+button = "l"
+action = "Fire N2O; switch garage tabs in menus"
+actions = { zh-CN = "释放氮气；车库中切换页签" }
+
+[[controls]]
+button = "b"
+action = "Drift (alternative) or go back in menus"
+actions = { zh-CN = "漂移（备用），菜单中返回" }
+
+[[controls]]
+button = "x"
+action = "Fire N2O (alternative)"
+actions = { zh-CN = "释放氮气（备用）" }
+
+[[controls]]
+button = "y"
+action = "Brake and reverse"
+actions = { zh-CN = "刹车与倒车" }
 
 [[controls]]
 button = "select"
-action = "Switch language (Title) or exit Drift Lab"
-actions = { zh-CN = "主界面切换中英文，或退出练习场" }
+action = "Tap to put the kart back on the line, hold to restart; switch language in the lobby"
+actions = { zh-CN = "短按回到赛道中线，长按重开；大厅中切换中英文" }
 
 [[controls]]
 button = "start"
-action = "Pause race or open options menu"
-actions = { zh-CN = "暂停比赛或打开菜单" }
+action = "Pause and settings"
+actions = { zh-CN = "暂停与设置" }
 
 [[packages]]
 target = "aarch64-unknown-linux-gnu"

@@ -18,7 +18,16 @@ All content is decoupled from core Rust code under `assets/`:
 - `assets/buildings/<kit>/` (`kit.toml` + `palette.png` + `*.glb`): shared 256×256 palette atlas statically batched per 40m track chunk.
 - `assets/tracks/<id>/track.toml`: 3D Catmull-Rom spline, Pit Lane, DRS zones, checkpoints, boost pads, and landmark anchors.
 
-Run `python3 scripts/check_assets.py .` after changing any `.glb` or `.toml` asset.
+Run `python3 scripts/check_assets.py .` (Python 3.11+) after changing any `.glb` or `.toml` asset.
+
+## UI
+
+All text is drawn with rayui (`ui::text*`); do not add fonts. Screens get their game feel from the shapes in `src/ui.rs`: slanted plates with ink outline and hard shadow (`ui::plate`), key caps and the hint bar, segmented bars, icons, the checkered screen wipe, and focus/entrance animation driven by `App::screen_t` / `App::focus_t` in `src/screens.rs`.
+
+## Captures and profiling (never open a visible window)
+
+- `CITYCART_CAPTURE=out.png CITYCART_SCENE=<scene> CITYCART_WINDOW=1024x768 target/release/citycart` renders one hidden frame; scenes: `title modes garage style dealer license race rush f1 pause result stamp`. Hidden runs set `GLFW_COCOA_MENUBAR` off, so they never take focus on macOS.
+- `CITYCART_HANDHELD_SIM=1 CITYCART_PROFILE_FRAMES=3000 target/release/citycart` measures the R36MAX2 path (lite/AI LODs, 40 m view-culled batches) and prints draws and triangles; it also prints the baked batch sizes. Frame times on a Mac mean nothing; time on the device.
 
 ## Performance Constraints (R36MAX2 / Mali-G31)
 

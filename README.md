@@ -17,12 +17,17 @@ PopKart-style 3D arcade street drift kart racer built in Rust + raylib for **Giz
 | Action | Gizlet Handheld / Controller | Desktop Keyboard |
 | --- | --- | --- |
 | Steer / Navigate | D-Pad / Left Stick | Arrow Keys / `W A S D` |
-| Gas / Tap Mini & Double Boost / Confirm | `A` (or `R2`) | `Up` / `W` / `Enter` / `K` |
-| Drift / Cut-Drift / Back | `R1` or `B` | `Shift` / `J` / `Backspace` |
-| Fire N2O Nitro | `L1` or `X` | `Space` / `Ctrl` / `I` |
-| Brake / Reverse | `Y` (or `L2`) | `Down` / `S` / `U` |
-| Reset / Quick Restart / Language (Hub) | `Select` | `R` / `O` |
-| Pause / Menu | `Start` | `P` / `Esc` |
+| Gas / Tap Mini & Double Boost / Confirm | `A` (or `R2`) | `Up` / `W` / `Space` / `Enter` / `K` |
+| Drift / Cut-Drift | `R1` or `B` | `Shift` / `E` / `J` |
+| Fire N2O Nitro | `L1` or `X` | `Ctrl` / `Q` / `I` |
+| Brake / Reverse | `Y` (or `L2`) | `Down` / `S` / `U` / `Z` |
+| Back (menus) | `B` | `Backspace` / `J` |
+| Garage tabs | `L1` / `R1` | `Q` / `E` |
+| Tap: back onto the racing line · Hold: restart | `Select` | `R` (tap) / `O` |
+| Language (lobby) | `Select` | `O` |
+| Pause / settings | `Start` | `P` |
+
+DRS opens by itself in a DRS zone when you are within 1.0 s of the car ahead.
 
 ## Development
 

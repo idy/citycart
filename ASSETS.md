@@ -4,11 +4,13 @@ All 3D models, textures, procedural audio waveforms, and Store artwork shipped i
 
 ## Original 3D Models & Textures (MIT)
 
-- `assets/vehicles/ofo199/{body.glb,body_lite.glb}` — Sculpted in Blender 4.5.17 via `scripts/blender/build_ofo199.py` (includes embedded procedural `199` plate texture).
-- `assets/vehicles/tofu86/{body.glb,body_lite.glb}` — Sculpted in Blender 4.5.17 via `scripts/blender/build_tofu86.py` (includes embedded procedural `藤原豆腐` & `86-239` UV decal atlas).
-- `assets/vehicles/common/driver.glb` — Stylized helmeted kart driver generated via `scripts/blender/build_seed_assets.py`.
-- `assets/parts/{engine,wheels,nitro,wing}/*/*.glb` — 8 modular upgrade socket parts generated via `scripts/blender/build_seed_assets.py`.
-- `assets/buildings/modern_metro/{palette.png,*.glb}` — 9 shared-palette urban building and street prop modules generated via `scripts/blender/build_seed_assets.py`.
+- `assets/vehicles/ofo199/{body.glb,body_lite.glb,body_ai.glb}` — Sculpted in Blender 4.5.17 via `scripts/blender/build_ofo199.py` (includes embedded procedural `199` plate texture; desktop, handheld and AI-kart LODs are built from the same code at different tube/torus/lathe resolutions).
+- `assets/vehicles/tofu86/{body.glb,body_lite.glb,body_ai.glb}` — Chibi widebody AE86-style "panda" hatchback sculpted in Blender 4.5.17 via `scripts/blender/build_tofu86.py` (includes an embedded 256×128 decal atlas: `藤原豆腐店（自家用）` door sign and the tail-light garnish with the `86-239` plate; desktop, handheld and AI-kart LODs built from the same code).
+- `assets/vehicles/common/driver.glb` — Chibi big-head helmeted kart driver generated via `scripts/blender/build_driver.py`.
+- `assets/parts/{engine,wheels,nitro,wing}/*/*.glb` — 8 modular upgrade socket parts generated via `scripts/blender/build_parts.py`.
+- `assets/buildings/modern_metro/{palette.png,road.png,*.glb}` — 10 shared-palette urban building and street prop modules (qilou arcade houses, glass towers, pearl tower, viaduct pillar, neon barrier, checkpoint arch, street lamp + tree, coin) generated via `scripts/blender/build_metro_kit.py`; `palette.png` is a 256×256 atlas of light-to-dark colour ramps (baked ambient occlusion) plus facade, sign and pattern tiles.
+- Chinese/Latin lettering in the decal atlas and the palette signs is rasterised at build time from the system CJK font (`STHeiti` / `Hiragino Sans GB` on macOS); no font file is shipped.
+- `scripts/blender/render_preview.py` renders studio previews of the exported GLBs (vehicles with the driver and parts mounted as in `src/render3d.rs`, or contact sheets).
 
 ## Store Artwork (Original / Project-Generated, Redistributable under MIT)
 

@@ -15,6 +15,7 @@ default_paint = "#FACC15"
 default_flame = "#22D3EE"
 body_glb = "body.glb"
 lite_glb = "body_lite.glb"
+ai_glb = "body_ai.glb"
 
 [stats]
 speed = 64

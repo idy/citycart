@@ -42,6 +42,9 @@ pub struct VehicleDef {
     pub default_flame: String,
     pub body_glb: String,
     pub lite_glb: String,
+    /// Optional ~1.5k-tri model for rival karts on the handheld.
+    #[serde(default)]
+    pub ai_glb: Option<String>,
     pub stats: VehicleStats,
     pub physics: VehiclePhysics,
     #[serde(skip)]
