@@ -1,0 +1,31 @@
+id = "tofu86"
+name = "TOFU-86 Akina Drift"
+name_zh = "TOFU-86 秋名山豆腐"
+origin = "JP"
+license = "rookie"
+price = 1200
+max_races = 18
+clunker_speed_mult = 0.80
+clunker_gag = "11,000 RPM blown head gasket · Tofu ruined!"
+clunker_gag_zh = "万转拉缸爆表 · 车厢豆腐全碎了"
+passive = "water_cup_streak"
+passive_desc = "Clean drift streaks stack exit speed & charge up to +18%; wall slam resets cup."
+passive_desc_zh = "连续零重撞漂移层层叠加出弯速度与集气（最高 +18%），重撞洒水清零。"
+default_paint = "#F8FAFC"
+default_flame = "#FBBF24"
+body_glb = "body.glb"
+lite_glb = "body_lite.glb"
+
+[stats]
+speed = 69
+drift = 78
+charge = 73
+nitro = 67
+
+[physics]
+wheelbase = 1.16
+track_width = 1.15
+drift_grip = 1.10
+charge_rate = 1.12
+launch_bonus = 1.05
+wall_keep = 0.94

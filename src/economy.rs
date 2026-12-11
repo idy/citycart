@@ -1,0 +1,669 @@
+//! Coins, Garage instances, 4-slot upgrades, sudden Clunker breakdown,
+//! scrap-for-coins economy (with last-car anti-deadlock), 5-tier License
+//! progression, and atomic `save.json` persistence.
+
+use crate::registry::{Registry, VehicleDef};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+#[cfg(target_os = "emscripten")]
+unsafe extern "C" {
+    fn cc_restore_save();
+    fn cc_flush_save() -> i32;
+}
+
+pub const UPGRADE_COSTS: [u32; 4] = [0, 350, 800, 1600]; // Lv1->2, Lv2->3, Lv3->4
+pub const PAINT_COST: u32 = 300;
+pub const FLAME_COST: u32 = 500;
+
+pub const PAINT_PALETTE: [&str; 7] = [
+    "#FACC15", "#F8FAFC", "#E53E29", "#38BDF8", "#10B981", "#A855F7", "#EC4899",
+];
+pub const FLAME_PALETTE: [&str; 5] = [
+    "#22D3EE", "#FBBF24", "#A855F7", "#34D399", "#F97316",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum LicenseTier {
+    Rookie = 0,
+    L3 = 1,
+    L2 = 2,
+    L1 = 3,
+    Pro = 4,
+}
+
+impl LicenseTier {
+    pub const ALL: [LicenseTier; 5] = [
+        LicenseTier::Rookie,
+        LicenseTier::L3,
+        LicenseTier::L2,
+        LicenseTier::L1,
+        LicenseTier::Pro,
+    ];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            LicenseTier::Rookie => "ROOKIE",
+            LicenseTier::L3 => "L3",
+            LicenseTier::L2 => "L2",
+            LicenseTier::L1 => "L1",
+            LicenseTier::Pro => "PRO",
+        }
+    }
+
+    pub fn name(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (LicenseTier::Rookie, true) => "新手执照",
+            (LicenseTier::Rookie, false) => "Rookie License",
+            (LicenseTier::L3, true) => "初级驾照 L3",
+            (LicenseTier::L3, false) => "Junior L3",
+            (LicenseTier::L2, true) => "中级驾照 L2",
+            (LicenseTier::L2, false) => "Intermediate L2",
+            (LicenseTier::L1, true) => "高级驾照 L1",
+            (LicenseTier::L1, false) => "Master L1",
+            (LicenseTier::Pro, true) => "都市车神 PRO",
+            (LicenseTier::Pro, false) => "Street PRO",
+        }
+    }
+
+    pub fn speed_class(self) -> SpeedClass {
+        match self {
+            LicenseTier::Rookie => SpeedClass::S1,
+            LicenseTier::L3 => SpeedClass::S2,
+            LicenseTier::L2 => SpeedClass::S3,
+            LicenseTier::L1 | LicenseTier::Pro => SpeedClass::S4,
+        }
+    }
+
+    pub fn pass_bonus(self) -> u32 {
+        match self {
+            LicenseTier::Rookie => 0,
+            LicenseTier::L3 => 800,
+            LicenseTier::L2 => 1500,
+            LicenseTier::L1 => 2500,
+            LicenseTier::Pro => 4000,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpeedClass {
+    S1,
+    S2,
+    S3,
+    S4,
+}
+
+impl SpeedClass {
+    pub fn label(self) -> &'static str {
+        match self {
+            SpeedClass::S1 => "S1 (185 km/h)",
+            SpeedClass::S2 => "S2 (210 km/h)",
+            SpeedClass::S3 => "S3 (235 km/h)",
+            SpeedClass::S4 => "S4 (260 km/h)",
+        }
+    }
+
+    /// World-unit top cruise speed (m/s scaled so 185 km/h feels crisp on 16m road).
+    pub fn cruise_mps(self) -> f32 {
+        match self {
+            SpeedClass::S1 => 46.0,
+            SpeedClass::S2 => 52.0,
+            SpeedClass::S3 => 58.0,
+            SpeedClass::S4 => 64.0,
+        }
+    }
+
+    pub fn kmh_scale(self) -> f32 {
+        match self {
+            SpeedClass::S1 => 185.0 / 46.0,
+            SpeedClass::S2 => 210.0 / 52.0,
+            SpeedClass::S3 => 235.0 / 58.0,
+            SpeedClass::S4 => 260.0 / 64.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RaceMode {
+    DriftLab,
+    TimeAttack,
+    CheckpointRush,
+    Knockout,
+    CityF1GP,
+    Tournament,
+}
+
+impl RaceMode {
+    pub const ALL: [RaceMode; 6] = [
+        RaceMode::DriftLab,
+        RaceMode::TimeAttack,
+        RaceMode::CheckpointRush,
+        RaceMode::Knockout,
+        RaceMode::CityF1GP,
+        RaceMode::Tournament,
+    ];
+
+    pub fn name(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (RaceMode::DriftLab, true) => "漂移练习场",
+            (RaceMode::DriftLab, false) => "Drift Lab",
+            (RaceMode::TimeAttack, true) => "计时赛 (幽灵车)",
+            (RaceMode::TimeAttack, false) => "Time Attack",
+            (RaceMode::CheckpointRush, true) => "卡点赛 (Hot Gate)",
+            (RaceMode::CheckpointRush, false) => "Checkpoint Rush",
+            (RaceMode::Knockout, true) => "末位淘汰赛",
+            (RaceMode::Knockout, false) => "Knockout Race",
+            (RaceMode::CityF1GP, true) => "F1 城市大奖赛",
+            (RaceMode::CityF1GP, false) => "City F1 GP",
+            (RaceMode::Tournament, true) => "世界巡回杯",
+            (RaceMode::Tournament, false) => "World Tour Cup",
+        }
+    }
+
+    pub fn consumes_mileage(self) -> bool {
+        !matches!(self, RaceMode::DriftLab)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpgradeSlot {
+    Engine,
+    Wheels,
+    Nitro,
+    Ecu,
+}
+
+impl UpgradeSlot {
+    pub const ALL: [UpgradeSlot; 4] = [
+        UpgradeSlot::Engine,
+        UpgradeSlot::Wheels,
+        UpgradeSlot::Nitro,
+        UpgradeSlot::Ecu,
+    ];
+
+    pub fn registry_key(self) -> &'static str {
+        match self {
+            UpgradeSlot::Engine => "engine",
+            UpgradeSlot::Wheels => "wheels",
+            UpgradeSlot::Nitro => "nitro",
+            UpgradeSlot::Ecu => "wing",
+        }
+    }
+
+    pub fn label(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (UpgradeSlot::Engine, true) => "引擎 Engine",
+            (UpgradeSlot::Engine, false) => "Engine",
+            (UpgradeSlot::Wheels, true) => "轮胎 Tires",
+            (UpgradeSlot::Wheels, false) => "Tires",
+            (UpgradeSlot::Nitro, true) => "氮气罐 Nitro",
+            (UpgradeSlot::Nitro, false) => "Nitro",
+            (UpgradeSlot::Ecu, true) => "漂移芯片 ECU",
+            (UpgradeSlot::Ecu, false) => "Drift ECU",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpgradeLevels {
+    pub engine: u8,
+    pub wheels: u8,
+    pub nitro: u8,
+    pub ecu: u8,
+}
+
+impl Default for UpgradeLevels {
+    fn default() -> Self {
+        Self { engine: 1, wheels: 1, nitro: 1, ecu: 1 }
+    }
+}
+
+impl UpgradeLevels {
+    pub fn get(&self, slot: UpgradeSlot) -> u8 {
+        match slot {
+            UpgradeSlot::Engine => self.engine,
+            UpgradeSlot::Wheels => self.wheels,
+            UpgradeSlot::Nitro => self.nitro,
+            UpgradeSlot::Ecu => self.ecu,
+        }
+    }
+
+    pub fn set(&mut self, slot: UpgradeSlot, lv: u8) {
+        match slot {
+            UpgradeSlot::Engine => self.engine = lv,
+            UpgradeSlot::Wheels => self.wheels = lv,
+            UpgradeSlot::Nitro => self.nitro = lv,
+            UpgradeSlot::Ecu => self.ecu = lv,
+        }
+    }
+
+    pub fn total(&self) -> u8 {
+        self.engine + self.wheels + self.nitro + self.ecu
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct KartInstance {
+    pub uid: u32,
+    pub vehicle_id: String,
+    pub races_run: u32,
+    pub max_races: u32,
+    pub clunker: bool,
+    pub upgrades: UpgradeLevels,
+    pub invested_coins: u32,
+    pub trophies: u32,
+    pub paint: String,
+    pub flame: String,
+    pub owned_paints: Vec<String>,
+    pub owned_flames: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ComputedStats {
+    pub speed: u32,
+    pub drift: u32,
+    pub charge: u32,
+    pub nitro: u32,
+    pub speed_mult: f32,
+    pub charge_mult: f32,
+    pub nitro_dur_s: f32,
+    pub wall_keep: f32,
+}
+
+impl KartInstance {
+    pub fn new(uid: u32, def: &VehicleDef) -> Self {
+        Self {
+            uid,
+            vehicle_id: def.id.clone(),
+            races_run: 0,
+            max_races: def.max_races,
+            clunker: false,
+            upgrades: UpgradeLevels::default(),
+            invested_coins: 0,
+            trophies: 0,
+            paint: def.default_paint.clone(),
+            flame: def.default_flame.clone(),
+            owned_paints: vec![def.default_paint.clone()],
+            owned_flames: vec![def.default_flame.clone()],
+        }
+    }
+
+    pub fn remaining_races(&self) -> u32 {
+        self.max_races.saturating_sub(self.races_run)
+    }
+
+    pub fn near_expiry(&self) -> bool {
+        !self.clunker && self.remaining_races() <= 3
+    }
+
+    pub fn computed(&self, def: &VehicleDef) -> ComputedStats {
+        let b_spd = (self.upgrades.engine.saturating_sub(1) as u32) * 5;
+        let b_drf = (self.upgrades.wheels.saturating_sub(1) as u32) * 5;
+        let b_n2o = (self.upgrades.nitro.saturating_sub(1) as u32) * 5;
+        let b_chg = (self.upgrades.ecu.saturating_sub(1) as u32) * 5;
+        let clunk = if self.clunker { def.clunker_speed_mult } else { 1.0 };
+        let speed = (((def.stats.speed + b_spd).min(100)) as f32 * clunk).round() as u32;
+        let drift = (((def.stats.drift + b_drf).min(100)) as f32 * if self.clunker { 0.90 } else { 1.0 }).round() as u32;
+        let charge = (((def.stats.charge + b_chg).min(100)) as f32 * if self.clunker { 0.88 } else { 1.0 }).round() as u32;
+        let nitro = (((def.stats.nitro + b_n2o).min(100)) as f32 * clunk).round() as u32;
+
+        // Effective multipliers for 120 Hz physics
+        let speed_mult = (0.84 + (speed as f32) * 0.0032).clamp(0.68, 1.24);
+        let charge_mult = def.physics.charge_rate * (0.85 + (charge as f32) * 0.0048);
+        let nitro_dur_s = (2.45 + (self.upgrades.nitro.saturating_sub(1) as f32) * 0.30) * clunk;
+        let wall_keep = (def.physics.wall_keep + (self.upgrades.wheels.saturating_sub(1) as f32) * 0.015).min(0.97);
+        ComputedStats { speed, drift, charge, nitro, speed_mult, charge_mult, nitro_dur_s, wall_keep }
+    }
+
+    pub fn scrap_value(&self, def: &VehicleDef) -> u32 {
+        if self.clunker {
+            let base = (def.price as f32 * 0.35).round() as u32;
+            let inv = (self.invested_coins as f32 * 0.45).round() as u32;
+            base + inv + self.trophies * 80 + 180
+        } else {
+            let base = (def.price as f32 * 0.50).round() as u32;
+            let inv = (self.invested_coins as f32 * 0.60).round() as u32;
+            base + inv + 120
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TrackRecord {
+    pub best_ms: Option<u32>,
+    pub best_medal: u8, // 0=none, 1=bronze, 2=silver, 3=gold
+    pub best_rush_gates: u32,
+    pub best_rush_rank: String,
+    pub f1_wins: u32,
+    pub pb_ghost: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SaveData {
+    pub schema: u32,
+    pub lang: String,
+    pub coins: u32,
+    pub total_coins_earned: u32,
+    pub ofo_refund_trophy: bool,
+    pub next_uid: u32,
+    pub active_uid: u32,
+    pub license: LicenseTier,
+    pub passed_exams: BTreeSet<String>,
+    pub lab_drills_cleared: BTreeSet<String>,
+    pub garage: Vec<KartInstance>,
+    pub records: BTreeMap<String, TrackRecord>,
+    pub novice_boost_assist: bool,
+    pub tour_wins: u32,
+    #[serde(skip)]
+    pub save_dir: PathBuf,
+    #[serde(skip)]
+    pub last_write_failed: bool,
+}
+
+impl SaveData {
+    pub fn fresh(reg: &Registry) -> Self {
+        let starter = reg.vehicle("ofo199");
+        let k0 = KartInstance::new(1, starter);
+        Self {
+            schema: 1,
+            lang: Self::default_lang(),
+            coins: 450,
+            total_coins_earned: 0,
+            ofo_refund_trophy: false,
+            next_uid: 2,
+            active_uid: 1,
+            license: LicenseTier::Rookie,
+            passed_exams: BTreeSet::new(),
+            lab_drills_cleared: BTreeSet::new(),
+            garage: vec![k0],
+            records: BTreeMap::new(),
+            novice_boost_assist: false,
+            tour_wins: 0,
+            save_dir: Self::resolve_dir(),
+            last_write_failed: false,
+        }
+    }
+
+    fn default_lang() -> String {
+        if std::env::var("GIZLET_LANG").is_ok_and(|v| v.to_lowercase().starts_with("en")) {
+            "en".into()
+        } else {
+            "zh".into()
+        }
+    }
+
+    fn resolve_dir() -> PathBuf {
+        if let Some(d) = std::env::var_os("GIZLET_SAVE_DIR") {
+            return PathBuf::from(d);
+        }
+        #[cfg(target_os = "emscripten")]
+        return PathBuf::from("/save");
+        #[cfg(not(target_os = "emscripten"))]
+        {
+            if cfg!(target_os = "macos") {
+                if let Some(h) = std::env::var_os("HOME") {
+                    return PathBuf::from(h).join("Library/Application Support/io.github.idy.citycart");
+                }
+            } else if cfg!(windows) {
+                if let Some(b) = std::env::var_os("LOCALAPPDATA") {
+                    return PathBuf::from(b).join("CityCart/saves");
+                }
+            }
+            PathBuf::from("save")
+        }
+    }
+
+    pub fn load(reg: &Registry) -> Self {
+        #[cfg(target_os = "emscripten")]
+        unsafe { cc_restore_save() };
+        let dir = Self::resolve_dir();
+        let path = dir.join("save.json");
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(mut s) = serde_json::from_str::<SaveData>(&raw) {
+                s.save_dir = dir;
+                if s.garage.is_empty() {
+                    let k = KartInstance::new(s.next_uid.max(1), reg.vehicle("ofo199"));
+                    s.active_uid = k.uid;
+                    s.next_uid = k.uid + 1;
+                    s.garage.push(k);
+                }
+                if !s.garage.iter().any(|k| k.uid == s.active_uid) {
+                    s.active_uid = s.garage[0].uid;
+                }
+                return s;
+            }
+        }
+        Self::fresh(reg)
+    }
+
+    pub fn persist(&mut self) {
+        let Ok(json) = serde_json::to_string_pretty(self) else { return };
+        if std::fs::create_dir_all(&self.save_dir).is_err() {
+            self.last_write_failed = true;
+            return;
+        }
+        let tmp = self.save_dir.join("save.json.tmp");
+        let dst = self.save_dir.join("save.json");
+        if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, &dst).is_ok() {
+            self.last_write_failed = false;
+            #[cfg(target_os = "emscripten")]
+            unsafe {
+                let _ = cc_flush_save();
+            }
+        } else if std::fs::write(&dst, &json).is_ok() {
+            self.last_write_failed = false;
+            #[cfg(target_os = "emscripten")]
+            unsafe {
+                let _ = cc_flush_save();
+            }
+        } else {
+            self.last_write_failed = true;
+        }
+    }
+
+    pub fn is_zh(&self) -> bool {
+        self.lang != "en"
+    }
+
+    pub fn toggle_lang(&mut self) {
+        self.lang = if self.is_zh() { "en".into() } else { "zh".into() };
+        self.persist();
+    }
+
+    pub fn active_kart(&self) -> &KartInstance {
+        self.garage.iter().find(|k| k.uid == self.active_uid).unwrap_or(&self.garage[0])
+    }
+
+    pub fn active_kart_mut(&mut self) -> &mut KartInstance {
+        let uid = self.active_uid;
+        if let Some(pos) = self.garage.iter().position(|k| k.uid == uid) {
+            &mut self.garage[pos]
+        } else {
+            &mut self.garage[0]
+        }
+    }
+
+    pub fn earn_coins(&mut self, amount: u32) -> bool {
+        self.coins = self.coins.saturating_add(amount);
+        self.total_coins_earned = self.total_coins_earned.saturating_add(amount);
+        if !self.ofo_refund_trophy && self.total_coins_earned >= 199 {
+            self.ofo_refund_trophy = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn buy_vehicle(&mut self, def: &VehicleDef) -> Result<u32, &'static str> {
+        if self.coins < def.price {
+            return Err("not_enough_coins");
+        }
+        self.coins -= def.price;
+        let uid = self.next_uid;
+        self.next_uid += 1;
+        self.garage.push(KartInstance::new(uid, def));
+        self.active_uid = uid;
+        self.persist();
+        Ok(uid)
+    }
+
+    pub fn upgrade_active(&mut self, slot: UpgradeSlot) -> Result<u8, &'static str> {
+        let cur = self.active_kart().upgrades.get(slot);
+        if self.active_kart().clunker {
+            return Err("clunker_cannot_upgrade");
+        }
+        if cur >= 4 {
+            return Err("max_level");
+        }
+        let cost = UPGRADE_COSTS[cur as usize];
+        if self.coins < cost {
+            return Err("not_enough_coins");
+        }
+        self.coins -= cost;
+        let k = self.active_kart_mut();
+        k.upgrades.set(slot, cur + 1);
+        k.invested_coins += cost;
+        self.persist();
+        Ok(cur + 1)
+    }
+
+    pub fn set_paint(&mut self, hex: &str) -> Result<(), &'static str> {
+        let owned = self.active_kart().owned_paints.iter().any(|p| p == hex);
+        if !owned {
+            if self.coins < PAINT_COST {
+                return Err("not_enough_coins");
+            }
+            self.coins -= PAINT_COST;
+            let k = self.active_kart_mut();
+            k.owned_paints.push(hex.to_string());
+            k.invested_coins += PAINT_COST;
+        }
+        self.active_kart_mut().paint = hex.to_string();
+        self.persist();
+        Ok(())
+    }
+
+    pub fn set_flame(&mut self, hex: &str) -> Result<(), &'static str> {
+        let owned = self.active_kart().owned_flames.iter().any(|p| p == hex);
+        if !owned {
+            if self.coins < FLAME_COST {
+                return Err("not_enough_coins");
+            }
+            self.coins -= FLAME_COST;
+            let k = self.active_kart_mut();
+            k.owned_flames.push(hex.to_string());
+            k.invested_coins += FLAME_COST;
+        }
+        self.active_kart_mut().flame = hex.to_string();
+        self.persist();
+        Ok(())
+    }
+
+    /// Scrap the active vehicle for coins; refuses when only 1 vehicle remains (zero deadlock).
+    pub fn scrap_active(&mut self, reg: &Registry) -> Result<u32, &'static str> {
+        if self.garage.len() <= 1 {
+            return Err("last_vehicle_protected");
+        }
+        let uid = self.active_uid;
+        let idx = self.garage.iter().position(|k| k.uid == uid).ok_or("not_found")?;
+        let def = reg.vehicle(&self.garage[idx].vehicle_id);
+        let value = self.garage[idx].scrap_value(def);
+        self.garage.remove(idx);
+        self.active_uid = self.garage[idx.min(self.garage.len() - 1)].uid;
+        self.coins = self.coins.saturating_add(value);
+        self.persist();
+        Ok(value)
+    }
+
+    /// Records completion of an official race; returns true if the car JUST broke down into Clunker state!
+    pub fn record_race_mileage(&mut self, mode: RaceMode, won_trophy: bool) -> bool {
+        if !mode.consumes_mileage() {
+            return false;
+        }
+        let k = self.active_kart_mut();
+        if won_trophy {
+            k.trophies += 1;
+        }
+        if k.clunker {
+            return false;
+        }
+        k.races_run = k.races_run.saturating_add(1);
+        if k.races_run >= k.max_races {
+            k.clunker = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn check_license_promotion(&mut self) -> Option<(LicenseTier, u32)> {
+        let checks: [(LicenseTier, &[&str]); 4] = [
+            (LicenseTier::L3, &["l3_1", "l3_2", "l3_3"]),
+            (LicenseTier::L2, &["l2_1", "l2_2", "l2_3"]),
+            (LicenseTier::L1, &["l1_1", "l1_2", "l1_3"]),
+            (LicenseTier::Pro, &["pro_1", "pro_2"]),
+        ];
+        for (tier, reqs) in checks {
+            if self.license < tier && reqs.iter().all(|id| self.passed_exams.contains(*id)) {
+                self.license = tier;
+                let bonus = tier.pass_bonus();
+                self.earn_coins(bonus);
+                return Some((tier, bonus));
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clunker_lifecycle_and_scrap_anti_deadlock() {
+        let reg = Registry::load().unwrap();
+        let mut save = SaveData::fresh(&reg);
+        save.save_dir = std::env::temp_dir().join("citycart_test_econ");
+        // Cannot scrap last vehicle
+        assert_eq!(save.scrap_active(&reg), Err("last_vehicle_protected"));
+
+        // Drift Lab never consumes mileage
+        for _ in 0..20 {
+            assert!(!save.record_race_mileage(RaceMode::DriftLab, false));
+        }
+        assert_eq!(save.active_kart().races_run, 0);
+        assert!(!save.active_kart().clunker);
+
+        // Upgrade Engine Lv1 -> Lv2 (350 coins)
+        assert_eq!(save.upgrade_active(UpgradeSlot::Engine), Ok(2));
+        assert_eq!(save.coins, 100);
+        let peak_stats = save.active_kart().computed(reg.vehicle("ofo199"));
+
+        // Run 11 official races: still 100% peak performance!
+        for _ in 0..11 {
+            assert!(!save.record_race_mileage(RaceMode::CheckpointRush, false));
+        }
+        assert!(!save.active_kart().clunker);
+        assert!(save.active_kart().near_expiry());
+        assert_eq!(save.active_kart().computed(reg.vehicle("ofo199")).speed, peak_stats.speed);
+
+        // 12th official race triggers sudden Clunker breakdown (-20% speed)
+        assert!(save.record_race_mileage(RaceMode::CheckpointRush, true));
+        assert!(save.active_kart().clunker);
+        let clunker_stats = save.active_kart().computed(reg.vehicle("ofo199"));
+        assert!(clunker_stats.speed < peak_stats.speed);
+        assert_eq!(save.upgrade_active(UpgradeSlot::Wheels), Err("clunker_cannot_upgrade"));
+
+        // Earn coins, buy TOFU-86, then scrap the clunker OFO-199 cleanly!
+        save.earn_coins(1500);
+        let tofu_uid = save.buy_vehicle(reg.vehicle("tofu86")).unwrap();
+        assert_eq!(save.garage.len(), 2);
+        save.active_uid = 1; // switch back to clunker OFO-199
+        let refunded = save.scrap_active(&reg).unwrap();
+        assert!(refunded >= 400);
+        assert_eq!(save.garage.len(), 1);
+        assert_eq!(save.active_uid, tofu_uid);
+        // Last car again protected
+        assert_eq!(save.scrap_active(&reg), Err("last_vehicle_protected"));
+    }
+}

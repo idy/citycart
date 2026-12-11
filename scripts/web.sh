@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${EMSDK:?Activate Emscripten 7.0.1 with emsdk_env.sh first}"
+target=wasm32-unknown-emscripten
+sysroot="$EMSDK/upstream/emscripten/cache/sysroot"
+export CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten="$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake"
+export BINDGEN_EXTRA_CLANG_ARGS_wasm32_unknown_emscripten="--sysroot=$sysroot"
+export EMCC_CFLAGS="-sUSE_GLFW=3"
+mkdir -p dist/web
+device_input=$(cargo metadata --locked --format-version=1 --filter-platform "$target" | "${PYTHON:-python3}" -c \
+  'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gizlet-device-input"))')
+device_input=$(dirname "$device_input")
+cargo rustc --release --locked --target "$target" --bin citycart -- \
+  -C link-arg=--js-library -C "link-arg=$PWD/web/saves.js" \
+  -C link-arg=--js-library -C "link-arg=$device_input/web/src/emscripten.js" \
+  -C link-arg=-sASYNCIFY -C link-arg=-sASYNCIFY_STACK_SIZE=131072 \
+  -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sSTACK_SIZE=4194304 \
+  -C link-arg=-sGL_ENABLE_GET_PROC_ADDRESS=1 -C link-arg=-sUSE_GLFW=3 \
+  -C link-arg=--preload-file -C link-arg=assets/vehicles@/assets/vehicles \
+  -C link-arg=--preload-file -C link-arg=assets/parts@/assets/parts \
+  -C link-arg=--preload-file -C link-arg=assets/buildings@/assets/buildings \
+  -C link-arg=--preload-file -C link-arg=assets/tracks@/assets/tracks
+cp "target/$target/release/citycart.js" "target/$target/release/citycart.wasm" dist/web/
+cp "$(dirname "$(find "target/$target/release" -name '*.data' -print -quit)")/"*.data dist/web/
+cp web/player.js web/handheld.js web/handheld.css dist/web/
+sed "s|\"/sdk/input/1.js\"|\"${GIZLET_INPUT_URL:-/sdk/input/1.js}\"|" web/index.html > dist/web/index.html
+mkdir -p dist/web/licenses
+cp LICENSE ASSETS.md dist/web/licenses/

@@ -1,0 +1,267 @@
+//! Data-driven asset registries (vehicles, parts, buildings, tracks).
+//! Adding new vehicles, parts, city kits or circuits only requires dropping
+//! validated `.toml + .glb` packs into `assets/` without changing Rust code.
+
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct VehicleStats {
+    pub speed: u32,
+    pub drift: u32,
+    pub charge: u32,
+    pub nitro: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct VehiclePhysics {
+    pub wheelbase: f32,
+    pub track_width: f32,
+    pub drift_grip: f32,
+    pub charge_rate: f32,
+    pub launch_bonus: f32,
+    pub wall_keep: f32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct VehicleDef {
+    pub id: String,
+    pub name: String,
+    pub name_zh: String,
+    pub origin: String,
+    pub license: String,
+    pub price: u32,
+    pub max_races: u32,
+    pub clunker_speed_mult: f32,
+    pub clunker_gag: String,
+    pub clunker_gag_zh: String,
+    pub passive: String,
+    pub passive_desc: String,
+    pub passive_desc_zh: String,
+    pub default_paint: String,
+    pub default_flame: String,
+    pub body_glb: String,
+    pub lite_glb: String,
+    pub stats: VehicleStats,
+    pub physics: VehiclePhysics,
+    #[serde(skip)]
+    pub dir: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PartDef {
+    pub id: String,
+    pub slot: String,
+    pub min_level: u8,
+    pub max_level: u8,
+    pub mount: String,
+    pub socket: String,
+    pub glb: String,
+    pub name: String,
+    pub name_zh: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PartsFile {
+    parts: Vec<PartDef>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct BuildingBlockDef {
+    pub id: String,
+    pub role: String,
+    pub glb: String,
+    pub weight: u32,
+    pub footprint: [f32; 2],
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct BuildingKitDef {
+    pub id: String,
+    pub name: String,
+    pub name_zh: String,
+    pub palette: String,
+    pub blocks: Vec<BuildingBlockDef>,
+    #[serde(skip)]
+    pub dir: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct LandmarkPlacement {
+    pub block: String,
+    pub pos: [f32; 3],
+    pub yaw_deg: f32,
+    pub scale: f32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TrackDef {
+    pub id: String,
+    pub name: String,
+    pub name_zh: String,
+    pub region: String,
+    pub license: String,
+    pub kit: String,
+    pub is_lab: bool,
+    pub default_laps: u32,
+    pub f1_laps: u32,
+    pub road_width: f32,
+    pub sky_top: String,
+    pub sky_horizon: String,
+    pub fog_color: String,
+    pub gold_ms: u32,
+    pub silver_ms: u32,
+    pub bronze_ms: u32,
+    pub checkpoint_bonus_s: f32,
+    pub initial_rush_s: f32,
+    pub building_density: f32,
+    pub points: Vec<[f32; 5]>,
+    pub drs_zones: Vec<[f32; 2]>,
+    pub pit_lane: [f32; 3],
+    pub checkpoints: Vec<f32>,
+    pub boost_pads: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub landmarks: Vec<LandmarkPlacement>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Registry {
+    pub root: PathBuf,
+    pub vehicles: Vec<VehicleDef>,
+    pub parts: Vec<PartDef>,
+    pub kits: Vec<BuildingKitDef>,
+    pub tracks: Vec<TrackDef>,
+}
+
+pub fn find_assets_root() -> PathBuf {
+    let mut tries = Vec::new();
+    if let Some(d) = std::env::var_os("GIZLET_APP_DIR") {
+        tries.push(PathBuf::from(d));
+    }
+    #[cfg(target_os = "emscripten")]
+    tries.push(PathBuf::from("/"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin) = exe.parent() {
+            tries.push(bin.to_path_buf());
+            if let Some(up) = bin.parent() {
+                tries.push(up.join("Resources"));
+                tries.push(up.to_path_buf());
+            }
+        }
+    }
+    tries.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    tries.push(PathBuf::from("."));
+    for cand in tries {
+        if cand.join("assets/parts/parts.toml").is_file() {
+            return cand.join("assets");
+        }
+    }
+    PathBuf::from("assets")
+}
+
+impl Registry {
+    pub fn load() -> Result<Registry, String> {
+        Self::load_from(&find_assets_root())
+    }
+
+    pub fn load_from(root: &Path) -> Result<Registry, String> {
+        let mut vehicles = Vec::new();
+        let v_dir = root.join("vehicles");
+        if let Ok(entries) = std::fs::read_dir(&v_dir) {
+            let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            dirs.sort();
+            for d in dirs {
+                let toml_p = d.join("vehicle.toml");
+                if toml_p.is_file() {
+                    let raw = std::fs::read_to_string(&toml_p).map_err(|e| format!("{}: {e}", toml_p.display()))?;
+                    let mut v: VehicleDef = toml::from_str(&raw).map_err(|e| format!("{}: {e}", toml_p.display()))?;
+                    v.dir = d;
+                    vehicles.push(v);
+                }
+            }
+        }
+        // Keep starter car (price == 0) first, then ascending price
+        vehicles.sort_by_key(|v| (v.price, v.id.clone()));
+        if vehicles.is_empty() {
+            return Err(format!("no vehicles found in {}", v_dir.display()));
+        }
+
+        let p_path = root.join("parts/parts.toml");
+        let raw_p = std::fs::read_to_string(&p_path).map_err(|e| format!("{}: {e}", p_path.display()))?;
+        let pf: PartsFile = toml::from_str(&raw_p).map_err(|e| format!("{}: {e}", p_path.display()))?;
+
+        let mut kits = Vec::new();
+        let b_dir = root.join("buildings");
+        if let Ok(entries) = std::fs::read_dir(&b_dir) {
+            let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            dirs.sort();
+            for d in dirs {
+                let kt = d.join("kit.toml");
+                if kt.is_file() {
+                    let raw = std::fs::read_to_string(&kt).map_err(|e| format!("{}: {e}", kt.display()))?;
+                    let mut k: BuildingKitDef = toml::from_str(&raw).map_err(|e| format!("{}: {e}", kt.display()))?;
+                    k.dir = d;
+                    kits.push(k);
+                }
+            }
+        }
+
+        let mut tracks = Vec::new();
+        let t_dir = root.join("tracks");
+        if let Ok(entries) = std::fs::read_dir(&t_dir) {
+            let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            dirs.sort();
+            for d in dirs {
+                let tt = d.join("track.toml");
+                if tt.is_file() {
+                    let raw = std::fs::read_to_string(&tt).map_err(|e| format!("{}: {e}", tt.display()))?;
+                    let t: TrackDef = toml::from_str(&raw).map_err(|e| format!("{}: {e}", tt.display()))?;
+                    tracks.push(t);
+                }
+            }
+        }
+        // Put Shanghai Bund city track first (default hero showcase), Drift Lab second
+        tracks.sort_by_key(|t| (t.is_lab, t.id.clone()));
+        if tracks.is_empty() {
+            return Err(format!("no tracks found in {}", t_dir.display()));
+        }
+
+        Ok(Registry { root: root.to_path_buf(), vehicles, parts: pf.parts, kits, tracks })
+    }
+
+    pub fn vehicle(&self, id: &str) -> &VehicleDef {
+        self.vehicles.iter().find(|v| v.id == id).unwrap_or(&self.vehicles[0])
+    }
+
+    pub fn track(&self, id: &str) -> &TrackDef {
+        self.tracks.iter().find(|t| t.id == id).unwrap_or(&self.tracks[0])
+    }
+
+    pub fn kit(&self, id: &str) -> &BuildingKitDef {
+        self.kits.iter().find(|k| k.id == id).unwrap_or(&self.kits[0])
+    }
+
+    pub fn part_for_slot(&self, slot: &str, level: u8) -> Option<&PartDef> {
+        self.parts
+            .iter()
+            .find(|p| p.slot == slot && level >= p.min_level && level <= p.max_level)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_seed_registries() {
+        let reg = Registry::load().expect("load seed registries");
+        assert!(reg.vehicles.len() >= 2);
+        assert_eq!(reg.vehicles[0].id, "ofo199");
+        assert!(reg.vehicles.iter().any(|v| v.id == "tofu86"));
+        assert_eq!(reg.parts.len(), 8);
+        assert!(!reg.kits.is_empty());
+        assert!(reg.tracks.len() >= 2);
+        assert!(reg.tracks.iter().any(|t| t.id == "shanghai_bund"));
+        assert!(reg.tracks.iter().any(|t| t.id == "drift_lab"));
+    }
+}

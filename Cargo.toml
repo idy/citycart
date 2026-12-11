@@ -1,0 +1,33 @@
+[package]
+name = "citycart"
+description = "CityCart · 城市卡丁车: PopKart-style 3D arcade street drift racer for Gizlet handhelds, desktops and web."
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.88"
+publish = false
+
+[[bin]]
+name = "citycart"
+path = "src/main.rs"
+
+[features]
+# Gizlet OS: link Gizlet runtime 1's libraylib.so (DRM, OpenGL ES 3) instead of
+# compiling desktop raylib, and read controls from evdev via gizlet-device-input.
+gizlet-os = ["raylib-sys/nobuild", "rayui/gizlet-os", "gizlet-device-input/evdev"]
+
+[dependencies]
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.0.0", features = ["raylib"] }
+gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
+raylib-sys = "6.0"
+rayui = { git = "https://github.com/gizlet/rayui", tag = "v0.5.1" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+strip = true
