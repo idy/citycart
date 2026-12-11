@@ -5,7 +5,7 @@
 //! shapes around it: slanted plates with ink outlines and hard shadows, tile
 //! grids, key caps, focus bounce, the checkered screen wipe and UI sounds.
 
-use crate::audio::{AudioBank, Ui};
+use crate::audio::{AudioBank, EngineMix, Scene, Ui};
 use crate::economy::{
     LicenseTier, RaceMode, SaveData, UpgradeSlot, FLAME_COST, FLAME_PALETTE, PAINT_COST, PAINT_PALETTE, UPGRADE_COSTS,
 };
@@ -103,6 +103,13 @@ pub struct App {
     seen_tech: Option<(Technique, f32)>,
     seen_banner: String,
     seen_countdown: bool,
+    /// Place shown in the HUD; it changes only after holding for 0.35 s.
+    place_shown: usize,
+    place_cand: usize,
+    place_cand_t: f32,
+    /// Seconds since the shown place changed (drives the pop).
+    place_pop_t: f32,
+    prev_lap: u32,
 
     /// Each track's outline in -1..1, for the mode screen's track card.
     track_previews: Vec<Vec<(f32, f32)>>,
@@ -139,6 +146,7 @@ fn fmt_coins(n: u32) -> String {
 
 fn mode_icon(m: RaceMode) -> Icon {
     match m {
+        RaceMode::StreetRace => Icon::Flag,
         RaceMode::DriftLab => Icon::Cone,
         RaceMode::TimeAttack => Icon::Timer,
         RaceMode::CheckpointRush => Icon::Gate,
@@ -150,6 +158,7 @@ fn mode_icon(m: RaceMode) -> Icon {
 
 fn mode_color(m: RaceMode) -> Color {
     match m {
+        RaceMode::StreetRace => rgb(0xDB2777),
         RaceMode::DriftLab => rgb(0x8B5CF6),
         RaceMode::TimeAttack => rgb(0x1E8FF0),
         RaceMode::CheckpointRush => rgb(0x16A866),
@@ -168,17 +177,19 @@ fn slot_icon(s: UpgradeSlot) -> Icon {
     }
 }
 
-const MODE_DESC_ZH: [&str; 6] = [
+const MODE_DESC_ZH: [&str; 7] = [
+    "4 车 3 圈，从最后一位发车追上去",
     "自由练漂移，实时遥测，不耗车辆寿命",
-    "3 圈刷圈速，和自己的 PB 幽灵车同场",
+    "2 圈刷圈速，和自己的 PB 幽灵车同场",
     "倒计时冲过霓虹卡点门续命，冲 S 级",
     "4 车同场，每圈末位淘汰",
     "排位 + 4 圈正赛 + 进站换胎 + 双 DRS",
     "卡点 → 淘汰 → F1 三站积分夺杯",
 ];
-const MODE_DESC_EN: [&str; 6] = [
+const MODE_DESC_EN: [&str; 7] = [
+    "4 karts, 3 laps: start last and chase them down",
     "Free practice with live telemetry, no mileage cost",
-    "3-lap sprint against your own PB ghost",
+    "2-lap sprint against your own PB ghost",
     "Beat the clock through neon gates, chase S rank",
     "4 karts, last place out every lap",
     "Qualifying + 4-lap GP + pit stop + dual DRS",
@@ -186,7 +197,8 @@ const MODE_DESC_EN: [&str; 6] = [
 ];
 
 impl App {
-    pub fn new(reg: Registry, save: SaveData, audio: AudioBank, r3d: Renderer3D) -> Self {
+    pub fn new(reg: Registry, save: SaveData, mut audio: AudioBank, r3d: Renderer3D) -> Self {
+        audio.set_music_on(save.music_on);
         let track_previews = reg
             .tracks
             .iter()
@@ -206,7 +218,7 @@ impl App {
             sim_accum: 0.0,
             autopilot: false,
             title_sel: 0,
-            mode_sel: 1,
+            mode_sel: 0,
             track_sel,
             garage_tab: 0,
             garage_row: 0,
@@ -222,6 +234,11 @@ impl App {
             seen_tech: None,
             seen_banner: String::new(),
             seen_countdown: false,
+            place_shown: 0,
+            place_cand: 0,
+            place_cand_t: 0.0,
+            place_pop_t: 9.0,
+            prev_lap: 0,
             track_previews,
             sim: None,
         }
@@ -259,6 +276,11 @@ impl App {
         self.seen_tech = None;
         self.seen_banner.clear();
         self.seen_countdown = false;
+        self.place_shown = 0;
+        self.place_cand = 0;
+        self.place_cand_t = 0.0;
+        self.place_pop_t = 9.0;
+        self.prev_lap = 0;
         self.set_screen(Screen::Race);
     }
 
@@ -338,6 +360,9 @@ impl App {
         self.time_s += dt;
         self.screen_t += dt;
         self.focus_t += dt;
+        self.place_pop_t += dt;
+        // Loops must be fed every frame, wipes included.
+        self.update_audio(dt, c);
         if let Some((_, ref mut t)) = self.toast {
             *t -= dt;
             if *t <= 0.0 {
@@ -434,7 +459,7 @@ impl App {
             match self.title_sel {
                 0 => {
                     let tid = self.reg.tracks[self.track_sel].id.clone();
-                    self.go_race(RaceMode::TimeAttack, &tid, None, None);
+                    self.go_race(RaceMode::StreetRace, &tid, None, None);
                 }
                 1 => self.go_screen(Screen::Modes),
                 2 => {
@@ -710,7 +735,7 @@ impl App {
             return;
         }
         if let Some(sel) = self.pause_sel {
-            const N: usize = 5;
+            const N: usize = 6;
             if c.nav(Button::Up) {
                 self.pause_sel = Some((sel + N - 1) % N);
                 self.moved();
@@ -736,7 +761,12 @@ impl App {
                             sim.novice_assist = self.save.novice_boost_assist;
                         }
                     }
-                    3 => self.save.toggle_lang(),
+                    3 => {
+                        self.save.music_on = !self.save.music_on;
+                        self.save.persist();
+                        self.audio.set_music_on(self.save.music_on);
+                    }
+                    4 => self.save.toggle_lang(),
                     _ => self.go_screen(Screen::Title),
                 }
             }
@@ -818,8 +848,82 @@ impl App {
             None => self.seen_banner.clear(),
             _ => {}
         }
+        // Overtakes, being overtaken and the final lap.
+        let eff = sim.effective_mode();
+        let racing = sim.countdown_t <= 0.0 && sim.outcome.is_none();
+        let live = if racing && sim.active_racer_count() > 1 && eff != RaceMode::CheckpointRush {
+            sim.player_place()
+        } else {
+            0
+        };
+        if live != self.place_cand {
+            self.place_cand = live;
+            self.place_cand_t = 0.0;
+        } else {
+            self.place_cand_t += dt;
+        }
+        if live == 0 {
+            self.place_shown = 0;
+        } else if self.place_cand_t >= 0.35 && live != self.place_shown {
+            let old = self.place_shown;
+            self.place_shown = live;
+            self.place_pop_t = 0.0;
+            if old > 0 && live < old {
+                self.audio.ui(Ui::Ok);
+                self.hud_queue.push_front(HudMsg {
+                    text: if zh {
+                        format!("超车！第 {live} 名")
+                    } else {
+                        format!("OVERTAKE! P{live}")
+                    },
+                    color: pal::GOLD,
+                    big: true,
+                });
+            } else if old > 0 {
+                let me = sim.player().total_progress;
+                let by = sim
+                    .racers
+                    .iter()
+                    .skip(1)
+                    .filter(|r| r.style != AiStyle::Ghost && !r.eliminated && r.total_progress > me)
+                    .min_by(|a, b| {
+                        a.total_progress
+                            .partial_cmp(&b.total_progress)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map(|r| short_name(&r.name).to_string())
+                    .unwrap_or_default();
+                self.hud_queue.push_back(HudMsg {
+                    text: if zh {
+                        format!("{by} 超过了你 · 第 {live} 名")
+                    } else {
+                        format!("{by} passed you · P{live}")
+                    },
+                    color: pal::CORAL,
+                    big: false,
+                });
+            }
+        }
+        let lap = sim.player().lap;
+        if lap != self.prev_lap {
+            let lap_race = !matches!(eff, RaceMode::DriftLab | RaceMode::CheckpointRush)
+                && !(eff == RaceMode::CityF1GP && sim.f1_phase == F1Phase::Qualifying);
+            if lap_race && racing && sim.total_laps >= 2 && lap == sim.total_laps && self.prev_lap + 1 == lap {
+                self.hud_queue.push_front(HudMsg {
+                    text: if zh {
+                        "最后一圈！".into()
+                    } else {
+                        "FINAL LAP!".into()
+                    },
+                    color: pal::CORAL,
+                    big: true,
+                });
+            }
+            self.prev_lap = lap;
+        }
+
         while self.hud_queue.len() > 3 {
-            self.hud_queue.pop_front();
+            self.hud_queue.pop_back();
         }
         if let Some((_, t)) = &mut self.hud_cur {
             *t += dt;
@@ -1113,9 +1217,9 @@ impl App {
             track.name.as_str()
         };
         let quick_sub = if zh {
-            format!("{tname} · 计时赛 · 幽灵车")
+            format!("{tname} · 4 车 · 3 圈")
         } else {
-            format!("{tname} · Time Attack · Ghost")
+            format!("{tname} · 4 karts · 3 laps")
         };
         let lab_done = ["l3_1", "l2_1", "l1_1"]
             .iter()
@@ -1143,9 +1247,9 @@ impl App {
                 rgb(0x1E8FF0),
                 if zh { "赛事" } else { "RACES" },
                 if zh {
-                    "6 种赛制 · 巡回杯".into()
+                    "7 种赛制 · 巡回杯".into()
                 } else {
-                    "6 modes · Tour".into()
+                    "7 modes · Tour".into()
                 },
                 Icon::Trophy,
             ),
@@ -1297,21 +1401,21 @@ impl App {
 
         for (i, &m) in RaceMode::ALL.iter().enumerate() {
             let sel = i == self.mode_sel;
-            let y = 66.0 + i as f32 * 56.0;
+            let y = 60.0 + i as f32 * 50.0;
             self.slide_in(0.05 + i as f32 * 0.05, -420.0, 0.0, || {
                 let (px, py, _pw, ph) = ui::plate(
                     28.0,
                     y,
                     300.0,
-                    46.0,
+                    42.0,
                     Plate::new(mode_color(m)).focus(self.focus(sel)).dim(!sel),
                     self.time_s,
                 );
                 ui::slant(px + 8.0, py + 6.0, 40.0, ph - 12.0, ui::INK, ui::INK);
                 ui::icon(mode_icon(m), px + 28.0, py + ph * 0.5, 24.0, pal::WHITE);
-                ui::text_shadow(m.name(zh), px + 58.0, py + 5.0, 15.0, pal::WHITE, true, Align::Left);
+                ui::text_shadow(m.name(zh), px + 58.0, py + 3.0, 14.0, pal::WHITE, true, Align::Left);
                 let d = if zh { MODE_DESC_ZH[i] } else { MODE_DESC_EN[i] };
-                ui::text(d, px + 58.0, py + 26.0, 10.5, rgba(0xFFFFFF, 0.9), true, Align::Left);
+                ui::text(d, px + 58.0, py + 23.0, 10.0, rgba(0xFFFFFF, 0.9), true, Align::Left);
             });
         }
 
@@ -1458,6 +1562,20 @@ impl App {
             };
             ui::text(&line, x + 20.0, ry + 62.0, 11.5, pal::CYAN, true, Align::Left);
             let laps = match mode {
+                RaceMode::StreetRace => {
+                    if zh {
+                        "3 圈 · 4 车"
+                    } else {
+                        "3 laps · 4 karts"
+                    }
+                }
+                RaceMode::TimeAttack => {
+                    if zh {
+                        "2 圈"
+                    } else {
+                        "2 laps"
+                    }
+                }
                 RaceMode::DriftLab => {
                     if zh {
                         "自由练习"
@@ -2212,6 +2330,8 @@ impl App {
             );
         }
 
+        self.draw_name_tags(sim);
+
         // Top left: place or timer, then lap / time / split plates.
         let mut y = 14.0;
         if eff == RaceMode::CheckpointRush {
@@ -2246,7 +2366,11 @@ impl App {
             y += 30.0;
         } else {
             if sim.active_racer_count() > 1 {
-                let place = sim.player_place();
+                let place = if self.place_shown > 0 {
+                    self.place_shown
+                } else {
+                    sim.player_place()
+                };
                 let suffix = match place {
                     1 => "ST",
                     2 => "ND",
@@ -2254,8 +2378,12 @@ impl App {
                     _ => "TH",
                 };
                 let col = if place == 1 { pal::GOLD } else { pal::WHITE };
-                let w = ui::text_outline(&place.to_string(), 18.0, 0.0, 54.0, col, Align::Left);
-                ui::text_outline(suffix, 22.0 + w, 6.0, 20.0, col, Align::Left);
+                let pop = 1.0 + 0.45 * (1.0 - ui::ease_out_cubic(self.place_pop_t / 0.45));
+                let mut w = 0.0;
+                scaled(34.0, 30.0, pop, || {
+                    w = ui::text_outline(&place.to_string(), 18.0, 0.0, 54.0, col, Align::Left);
+                    ui::text_outline(suffix, 22.0 + w, 6.0, 20.0, col, Align::Left);
+                });
                 ui::text_outline(
                     &format!("/{}", sim.active_racer_count()),
                     24.0 + w,
@@ -2318,6 +2446,28 @@ impl App {
                 }
                 info_plate(18.0, y, &txt, ui::with_alpha(fill, a), ui::with_alpha(ui::INK, a));
                 unsafe { ffi::rlPopMatrix() };
+                y += 30.0;
+            }
+        }
+
+        // Gaps to the rivals just ahead and behind.
+        if eff != RaceMode::CheckpointRush && sim.countdown_t <= 0.0 && sim.active_racer_count() > 1 {
+            let (ahead, behind) = neighbours(sim);
+            // Under 0.1 s the karts are wheel to wheel; "0.0" would read as a glitch.
+            let gap = |label_zh: &str, label_en: &str, name: &str, secs: f32| match (zh, secs < 0.1) {
+                (true, true) => format!("{label_zh} {name}  并排"),
+                (true, false) => format!("{label_zh} {name}  {secs:.1} 秒"),
+                (false, true) => format!("{label_en} {name}  LEVEL"),
+                (false, false) => format!("{label_en} {name}  {secs:.1}s"),
+            };
+            if let Some((name, secs)) = ahead {
+                let t = gap("前车", "AHEAD", &name, secs);
+                info_plate(18.0, y, &t, rgba(0x16234A, 0.95), pal::GOLD);
+                y += 30.0;
+            }
+            if let Some((name, secs)) = behind {
+                let t = gap("后车", "BEHIND", &name, secs);
+                info_plate(18.0, y, &t, rgba(0x16234A, 0.95), pal::CORAL);
                 y += 30.0;
             }
         }
@@ -2604,11 +2754,11 @@ impl App {
     fn draw_pause(&self, c: &Controls, sel: usize) {
         let zh = self.zh();
         ui::rrect(0.0, 0.0, ui::W, ui::H, 0.0, rgba(0x020617, 0.62));
-        ui::plate(186.0, 96.0, 268.0, 300.0, Plate::dark(), self.time_s);
+        ui::plate(186.0, 82.0, 268.0, 330.0, Plate::dark(), self.time_s);
         ui::ribbon(
             if zh { "暂停" } else { "PAUSED" },
             170.0,
-            76.0,
+            62.0,
             pal::RED,
             18.0,
             self.time_s,
@@ -2636,6 +2786,11 @@ impl App {
                 )
             },
             if zh {
+                format!("背景音乐：{}", if self.save.music_on { "开" } else { "关" })
+            } else {
+                format!("Music: {}", if self.save.music_on { "ON" } else { "OFF" })
+            },
+            if zh {
                 "语言：简体中文".to_string()
             } else {
                 "Language: English".to_string()
@@ -2648,7 +2803,7 @@ impl App {
         ];
         for (i, o) in opts.iter().enumerate() {
             let on = i == sel;
-            let fill = if i == 4 {
+            let fill = if i == 5 {
                 rgb(0xB91C1C)
             } else if on {
                 rgb(0x1E8FF0)
@@ -2657,7 +2812,7 @@ impl App {
             };
             let (px, py, pw, _) = ui::plate(
                 210.0,
-                126.0 + i as f32 * 50.0,
+                110.0 + i as f32 * 48.0,
                 220.0,
                 38.0,
                 Plate::new(fill).focus(self.focus(on)).dim(!on),
@@ -2669,6 +2824,185 @@ impl App {
             (c.label(Button::A), if zh { "确定" } else { "OK" }),
             (c.label(Button::B), if zh { "继续" } else { "Resume" }),
         ]);
+    }
+
+    /// Name plates over rival karts and the PB ghost: name and place, fading
+    /// out with distance. Overlapping plates stack upward, nearest lowest.
+    fn draw_name_tags(&self, sim: &RaceSession) {
+        struct Tag {
+            x: f32,
+            px: f32,
+            py: f32,
+            w: f32,
+            tw: f32,
+            a: f32,
+            name: String,
+            place: Option<String>,
+            stripe: Color,
+        }
+        let zh = self.zh();
+        let mut order: Vec<(usize, f32)> = sim
+            .racers
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.style != AiStyle::Ghost && !r.eliminated)
+            .map(|(i, r)| (i, r.total_progress))
+            .collect();
+        order.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let mut seen: Vec<(usize, f32, f32, f32)> = sim
+            .racers
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, r)| !r.eliminated)
+            .filter_map(|(i, r)| self.r3d.project(r.pos + V3::UP * 2.0).map(|(x, y, d)| (i, x, y, d)))
+            .filter(|&(_, x, y, d)| {
+                (5.0..85.0).contains(&d) && (-80.0..ui::W + 80.0).contains(&x) && (10.0..ui::H - 40.0).contains(&y)
+            })
+            .collect();
+        seen.sort_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal));
+        const SIZE: f32 = 11.0;
+        const H: f32 = 19.0;
+        let mut tags: Vec<Tag> = Vec::with_capacity(seen.len());
+        for (i, x, y, d) in seen {
+            let r = &sim.racers[i];
+            let ghost = r.style == AiStyle::Ghost;
+            let name = if ghost {
+                if zh { "PB 幽灵" } else { "PB GHOST" }.to_string()
+            } else {
+                short_name(&r.name).to_string()
+            };
+            let place = if ghost {
+                None
+            } else {
+                order.iter().position(|(k, _)| *k == i).map(|p| format!("P{}", p + 1))
+            };
+            let tw = ui::measure(&name, SIZE, true);
+            let pw = place.as_ref().map_or(0.0, |p| ui::measure(p, SIZE, true) + 6.0);
+            let w = tw + pw + 24.0;
+            let px = x - w * 0.5;
+            let mut py = y - H - 7.0;
+            // Nearest tags are placed first; later ones move up past any overlap.
+            for _ in 0..4 {
+                let hit = tags.iter().any(|t| {
+                    px < t.px + t.w + 4.0 && t.px < px + w + 4.0 && py < t.py + H + 3.0 && t.py < py + H + 3.0
+                });
+                if !hit {
+                    break;
+                }
+                py -= H + 5.0;
+            }
+            let stripe = if ghost {
+                pal::CYAN
+            } else {
+                parse_hex_color(&r.paint_hex)
+            };
+            tags.push(Tag {
+                x,
+                px,
+                py,
+                w,
+                tw,
+                a: 1.0 - ui::phase(d, 55.0, 30.0),
+                name,
+                place,
+                stripe,
+            });
+        }
+        // A tag under the centre call-out (big trick text or small banner) fades so the call-out stays readable.
+        let msg_rect = self.hud_cur.as_ref().filter(|_| sim.countdown_t <= 0.0).map(|(m, _)| {
+            if m.big {
+                let w = ui::measure(&m.text, 28.0, true);
+                ((ui::W - w) * 0.5, 126.0, (ui::W + w) * 0.5, 168.0)
+            } else {
+                let w = ui::measure(&m.text, 13.5, true) + 34.0;
+                ((ui::W - w) * 0.5, 90.0, (ui::W + w) * 0.5, 122.0)
+            }
+        });
+        for t in tags.iter().rev() {
+            let under_msg = msg_rect.is_some_and(|(x0, y0, x1, y1)| {
+                t.px < x1 && x0 < t.px + t.w && t.py < y1 && y0 < t.py + H
+            });
+            let a = if under_msg { t.a * 0.3 } else { t.a };
+            let ink = ui::with_alpha(ui::INK, a);
+            ui::slant(t.px - 1.5, t.py - 1.5, t.w + 3.0, H + 3.0, ink, ink);
+            let bg = ui::with_alpha(rgb(0x16234A), a * 0.95);
+            ui::slant(t.px, t.py, t.w, H, bg, bg);
+            let stripe = ui::with_alpha(t.stripe, a);
+            ui::slant(t.px + 4.0, t.py + 3.0, 5.0, H - 6.0, stripe, stripe);
+            ui::text(
+                &t.name,
+                t.px + 14.0,
+                t.py + 3.0,
+                SIZE,
+                ui::with_alpha(pal::WHITE, a),
+                true,
+                Align::Left,
+            );
+            if let Some(p) = &t.place {
+                ui::text(
+                    p,
+                    t.px + 20.0 + t.tw,
+                    t.py + 3.0,
+                    SIZE,
+                    ui::with_alpha(pal::GOLD, a),
+                    true,
+                    Align::Left,
+                );
+            }
+            let tip_x = t.x.clamp(t.px + 8.0, t.px + t.w - 8.0);
+            unsafe {
+                ffi::DrawTriangle(
+                    Vector2 {
+                        x: tip_x - 5.0,
+                        y: t.py + H + 1.0,
+                    },
+                    Vector2 {
+                        x: tip_x,
+                        y: t.py + H + 7.0,
+                    },
+                    Vector2 {
+                        x: tip_x + 5.0,
+                        y: t.py + H + 1.0,
+                    },
+                    ink,
+                );
+            }
+        }
+    }
+
+    /// Feeds music, engine and tyre loops (called every frame).
+    fn update_audio(&mut self, dt: f32, c: &Controls) {
+        let scene = match self.screen {
+            Screen::Race | Screen::Result => Scene::Race,
+            _ => Scene::Menu,
+        };
+        let mut mix = EngineMix::default();
+        if let (Screen::Race, Some(sim)) = (self.screen, &self.sim) {
+            let p = sim.player();
+            let top = (sim.class.cruise_mps() * p.stats.speed_mult).max(1.0);
+            mix.on = sim.outcome.is_none();
+            mix.speed = (p.speed / top).clamp(0.0, 1.6);
+            mix.throttle = self.autopilot || c.race_input().throttle;
+            mix.squeal = if p.drifting {
+                (0.55 + p.slip_angle.abs() * 0.9).min(1.0)
+            } else if p.wall_sliding {
+                0.5
+            } else {
+                0.0
+            };
+            mix.rival = sim
+                .racers
+                .iter()
+                .skip(1)
+                .filter(|r| r.style != AiStyle::Ghost && !r.eliminated)
+                .map(|r| ((r.pos - p.pos).len(), r.speed / top))
+                .filter(|(d, _)| *d < 28.0)
+                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(d, s)| (1.0 - d / 28.0, s));
+        }
+        let quiet = self.pause_sel.is_some();
+        self.audio.frame(dt, scene, &mix, quiet);
     }
 
     fn draw_minimap(&self, sim: &RaceSession) {
@@ -3185,6 +3519,34 @@ fn info_plate(x: f32, y: f32, text: &str, fill: Color, fg: Color) {
     );
     ui::slant(x, y, w, 24.0, fill, fill);
     ui::text(text, x + 13.0, y + 5.0, 13.0, fg, true, Align::Left);
+}
+
+/// A racer's short name: "MAX · 狂飙" → "MAX".
+fn short_name(name: &str) -> &str {
+    name.split(" · ").next().unwrap_or(name)
+}
+
+/// Closest rival ahead and behind the player: (short name, gap in seconds).
+fn neighbours(sim: &RaceSession) -> (Option<(String, f32)>, Option<(String, f32)>) {
+    let p = sim.player();
+    let v = p.speed.max(12.0);
+    let mut ahead: Option<(&str, f32)> = None;
+    let mut behind: Option<(&str, f32)> = None;
+    for r in sim.racers.iter().skip(1) {
+        if r.style == AiStyle::Ghost || r.eliminated {
+            continue;
+        }
+        let d = r.total_progress - p.total_progress;
+        if d >= 0.0 {
+            if ahead.is_none_or(|(_, a)| d < a) {
+                ahead = Some((short_name(&r.name), d));
+            }
+        } else if behind.is_none_or(|(_, b)| -d < b) {
+            behind = Some((short_name(&r.name), -d));
+        }
+    }
+    let secs = |o: Option<(&str, f32)>| o.map(|(n, d)| (n.to_string(), d / v));
+    (secs(ahead), secs(behind))
 }
 
 /// Runs `f` scaled by `s` about (cx, cy).

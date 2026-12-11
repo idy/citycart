@@ -1655,7 +1655,7 @@ impl Renderer3D {
                 along > -r && side <= along.max(0.0) * 0.9 + r
             };
             let (prop_reach, bld_reach, lm_reach) = if self.handheld_mode {
-                (90.0, 95.0, 240.0)
+                (75.0, 80.0, 240.0)
             } else {
                 (300.0, 420.0, 600.0)
             };
@@ -1744,8 +1744,8 @@ impl Renderer3D {
             if r.eliminated || r.pos.xz_dist_sq(self.cam_pos) > racer_cull_sq {
                 continue;
             }
-            // Rivals right on the lens would fill the screen; skip them.
-            if ri > 0 && r.pos.xz_dist_sq(self.cam_pos) < 3.2 * 3.2 {
+            // A rival between the camera and the player would fill the screen; skip it.
+            if ri > 0 && r.pos.xz_dist_sq(self.cam_pos) < 5.0 * 5.0 {
                 continue;
             }
             let world = M4::translate(r.pos).mul(M4::rot_y(r.visual_yaw)).mul(M4::rot_z(r.roll));
@@ -1888,6 +1888,25 @@ fn palette_white_uv(path: &std::path::Path) -> Option<[f32; 2]> {
         ffi::UnloadImageColors(cols);
         ffi::UnloadImage(img);
         found
+    }
+}
+
+impl Renderer3D {
+    /// Where a world point lands on the 640×480 logical screen in the last 3D
+    /// pass, and its distance from the camera; `None` behind the camera.
+    pub fn project(&self, p: V3) -> Option<(f32, f32, f32)> {
+        let m = self.cur_vp.0;
+        let x = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12];
+        let y = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13];
+        let w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15];
+        if w < 0.5 {
+            return None;
+        }
+        Some((
+            (x / w * 0.5 + 0.5) * crate::ui::W,
+            (0.5 - y / w * 0.5) * crate::ui::H,
+            (p - self.cam_pos).len(),
+        ))
     }
 }
 

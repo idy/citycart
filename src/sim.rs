@@ -307,6 +307,8 @@ impl Racer {
         start_lat: f32,
     ) -> Self {
         let seg = track.sample(start_s);
+        let s0 = start_s.rem_euclid(track.total_len);
+        let behind_line = s0 > track.total_len * 0.5;
         let pos = seg.pos + seg.right * start_lat;
         let heading = seg.fwd.x.atan2(seg.fwd.z);
         let stats = kart.computed(def);
@@ -339,8 +341,9 @@ impl Racer {
             s: start_s.rem_euclid(track.total_len),
             lateral: start_lat,
             prev_s: start_s.rem_euclid(track.total_len),
-            lap: 1,
-            total_progress: 0.0,
+            // Behind the line: crossing it at the start begins lap 1.
+            lap: if behind_line { 0 } else { 1 },
+            total_progress: if behind_line { s0 - track.total_len } else { s0 },
             finished: false,
             finish_ms: 0,
             eliminated: false,
@@ -380,6 +383,20 @@ impl Racer {
             last_tech: None,
             tech_combo: 0,
         }
+    }
+
+    /// Places the racer on starting-grid slot `slot` (0 = pole), behind the line.
+    pub fn put_on_grid(&mut self, track: &TrackGeom, slot: usize) {
+        let seg = track.sample(grid_s(track, slot));
+        self.pos = seg.pos + seg.right * grid_lat(slot);
+        self.heading = seg.fwd.x.atan2(seg.fwd.z);
+        self.visual_yaw = self.heading;
+        self.s = seg.s;
+        self.prev_s = seg.s;
+        self.lateral = grid_lat(slot);
+        self.lap = 0;
+        self.total_progress = seg.s - track.total_len;
+        self.speed = 0.0;
     }
 
     pub fn kmh(&self, class: SpeedClass) -> f32 {
@@ -623,6 +640,8 @@ pub struct RaceSession {
     pub applied_to_save: bool,
     pub cam_shake: f32,
     pub fov_kick: f32,
+    /// Licence tier (0 Rookie … 4 PRO): how strong the rivals are.
+    pub ai_tier: usize,
 }
 
 impl RaceSession {
@@ -639,6 +658,7 @@ impl RaceSession {
         let kit = reg.kit(&track_def.kit);
         let track = TrackGeom::build(&track_def, kit);
         let class = save.license.speed_class();
+        let ai_tier = save.license as usize;
         let kart = save.active_kart().clone();
         let vdef = reg.vehicle(&kart.vehicle_id).clone();
 
@@ -652,6 +672,7 @@ impl RaceSession {
             (RaceMode::DriftLab, _) => (RaceMode::DriftLab, F1Phase::None, 99),
             (RaceMode::CheckpointRush, _) => (RaceMode::CheckpointRush, F1Phase::None, 99),
             (RaceMode::Knockout, _) => (RaceMode::Knockout, F1Phase::None, 3),
+            (RaceMode::StreetRace, _) => (RaceMode::StreetRace, F1Phase::None, 3),
             (RaceMode::TimeAttack, _) => (
                 RaceMode::TimeAttack,
                 F1Phase::None,
@@ -663,10 +684,13 @@ impl RaceSession {
         let mut racers = Vec::new();
         let player_start_s = if f1_phase == F1Phase::Qualifying {
             (track.total_len - 55.0).max(0.0)
+        } else if eff_mode == RaceMode::StreetRace {
+            grid_s(&track, 3)
         } else {
             track.total_len - 12.0
         };
         let player_lat = match eff_mode {
+            RaceMode::StreetRace => grid_lat(3),
             RaceMode::Knockout | RaceMode::CityF1GP if f1_phase != F1Phase::Qualifying => -2.6,
             _ => 0.0,
         };
@@ -707,10 +731,16 @@ impl RaceSession {
             }
         }
 
-        let spawn_ai = matches!(eff_mode, RaceMode::Knockout)
+        let spawn_ai = matches!(eff_mode, RaceMode::Knockout | RaceMode::StreetRace)
             || (eff_mode == RaceMode::CityF1GP && f1_phase == F1Phase::GrandPrix);
         if spawn_ai {
-            Self::push_ai_grid(reg, &track, &mut racers, 3);
+            Self::push_ai_grid(reg, &track, &mut racers, 3, ai_tier);
+            if eff_mode == RaceMode::StreetRace {
+                // Rivals take the first three slots; the player starts last.
+                for (slot, ai) in racers.iter_mut().skip(1).enumerate() {
+                    ai.put_on_grid(&track, slot);
+                }
+            }
         }
 
         let coin_taken = vec![false; track.coins.len()];
@@ -754,10 +784,11 @@ impl RaceSession {
             applied_to_save: false,
             cam_shake: 0.0,
             fov_kick: 0.0,
+            ai_tier,
         }
     }
 
-    fn push_ai_grid(reg: &Registry, track: &TrackGeom, racers: &mut Vec<Racer>, count: usize) {
+    fn push_ai_grid(reg: &Registry, track: &TrackGeom, racers: &mut Vec<Racer>, count: usize, tier: usize) {
         let ai_specs = [
             ("KAI · 拓海", AiStyle::Smooth, "tofu86", "#F8FAFC"),
             ("MAX · 狂飙", AiStyle::Aggressive, "ofo199", "#E53E29"),
@@ -768,6 +799,11 @@ impl RaceSession {
             let vdef = reg.vehicle(vid);
             let mut k = KartInstance::new(100 + i as u32, vdef);
             k.paint = paint.into();
+            let lv = rival_upgrade_level(tier);
+            k.upgrades.engine = lv;
+            k.upgrades.wheels = lv;
+            k.upgrades.nitro = lv;
+            k.upgrades.ecu = lv;
             let s = (track.total_len - 12.0 - (i as f32 + 1.0) * 4.5).rem_euclid(track.total_len);
             let lat = if i % 2 == 0 { 2.6 } else { -2.6 };
             let r = Racer::spawn(racers.len(), name.into(), style, &k, vdef, track, s, lat);
@@ -1274,10 +1310,8 @@ impl RaceSession {
             1.0
         };
         let ai_pace = match self.racers[idx].style {
-            AiStyle::Aggressive => 0.99,
-            AiStyle::Smooth => 0.97,
-            AiStyle::Blocker => 0.95,
-            _ => 1.0,
+            AiStyle::Player | AiStyle::Ghost => 1.0,
+            style => rival_pace(style, self.ai_tier, snapshot[0].1 - self.racers[idx].total_progress),
         };
         let mut boost_mult = 1.0f32;
         if self.racers[idx].nitro_active_t > 0.0 {
@@ -1407,7 +1441,8 @@ impl RaceSession {
         self.racers[idx].lateral = lat;
 
         // Detect forward finish-line crossing (s wraps from near total_len to near 0)
-        let finished_lap = prev_s > track_len * 0.78 && cur_s < track_len * 0.22 && self.race_time_s > 2.5;
+        let finished_lap = prev_s > track_len * 0.78 && cur_s < track_len * 0.22;
+        let reversed_over_line = prev_s < track_len * 0.22 && cur_s > track_len * 0.78;
         if is_player && !matches!(self.effective_mode(), RaceMode::DriftLab | RaceMode::CheckpointRush) {
             self.track_sectors(prev_s, cur_s, track_len, finished_lap);
         }
@@ -1416,18 +1451,17 @@ impl RaceSession {
             if is_player {
                 // Respawn coins each lap
                 self.coin_taken.fill(false);
-                if self.racers[idx].lap <= self.total_laps {
+                let lap = self.racers[idx].lap;
+                if lap >= 2 && lap <= self.total_laps {
                     self.sfx_queue.push_back(SfxEvent::LapChime);
                 }
             }
+        } else if reversed_over_line {
+            // Backing over the line takes the lap back.
+            self.racers[idx].lap = self.racers[idx].lap.saturating_sub(1);
         }
-        let completed_laps = self.racers[idx].lap.saturating_sub(1) as f32;
-        self.racers[idx].total_progress = completed_laps * track_len
-            + if self.race_time_s < 1.5 && cur_s > track_len * 0.75 {
-                cur_s - track_len
-            } else {
-                cur_s
-            };
+        // Lap 0 (still behind the line) gives negative progress.
+        self.racers[idx].total_progress = (self.racers[idx].lap as f32 - 1.0) * track_len + cur_s;
 
         // 9. Spawn visual particles (sparks, drift smoke, nitro flames, Clunker white engine smoke!)
         if !is_ghost && self.particles.len() < 110 {
@@ -1648,10 +1682,10 @@ impl RaceSession {
         p.heading = seg.fwd.x.atan2(seg.fwd.z);
         p.visual_yaw = p.heading;
         p.speed = 0.0;
-        p.lap = 1;
+        p.lap = 0;
         p.s = seg.s;
         p.prev_s = seg.s;
-        p.total_progress = 0.0;
+        p.total_progress = seg.s - self.track.total_len;
         p.tire_wear = 1.0;
         p.pit_stops_done = 0;
         p.pit_timer = 0.0;
@@ -1660,7 +1694,7 @@ impl RaceSession {
         p.launch_armed = false;
         self.racers.push(p);
 
-        Self::push_ai_grid(reg, &self.track, &mut self.racers, 3);
+        Self::push_ai_grid(reg, &self.track, &mut self.racers, 3, self.ai_tier);
         // Re-slot AI onto remaining grid slots
         let mut ai_slots = [0usize, 1, 2, 3].into_iter().filter(|&s| s != p_slot);
         for ai in self.racers.iter_mut().skip(1) {
@@ -1715,6 +1749,12 @@ impl RaceSession {
                 _ => 110,
             },
             RaceMode::CheckpointRush => 90 + self.rush_gates * 45,
+            RaceMode::StreetRace => match place {
+                1 => 450,
+                2 => 280,
+                3 => 180,
+                _ => 100,
+            },
             RaceMode::Knockout => match place {
                 1 => 420,
                 2 => 260,
@@ -1879,6 +1919,47 @@ impl RaceSession {
         }
         self.particles.retain(|p| p.life > 0.0);
     }
+}
+
+/// Track position of starting-grid slot `slot` (0 = pole), behind the line.
+pub fn grid_s(track: &TrackGeom, slot: usize) -> f32 {
+    (track.total_len - 10.0 - slot as f32 * 5.0).rem_euclid(track.total_len)
+}
+
+/// Lateral offset of grid slot `slot`: alternating left and right.
+pub fn grid_lat(slot: usize) -> f32 {
+    if slot % 2 == 0 {
+        -2.6
+    } else {
+        2.6
+    }
+}
+
+/// Rival karts' upgrade level for licence tier `tier` (0 Rookie … 4 PRO).
+pub fn rival_upgrade_level(tier: usize) -> u8 {
+    [1, 2, 2, 3, 4][tier.min(4)]
+}
+
+/// Rival top-speed factor from personality and licence tier, adjusted gently
+/// (at most 5 %) only when more than 180 m from the player (TBD §03): rivals
+/// far behind speed up a little, rivals far ahead ease off a little. Never a
+/// teleport. `gap_m` is the player's progress minus the rival's.
+pub fn rival_pace(style: AiStyle, tier: usize, gap_m: f32) -> f32 {
+    let base = [0.95, 0.962, 0.974, 0.986, 0.996][tier.min(4)];
+    let personality = match style {
+        AiStyle::Aggressive => 0.012,
+        AiStyle::Blocker => -0.01,
+        _ => 0.0,
+    };
+    let reach = |d: f32| ((d - 180.0) / 180.0).clamp(0.0, 1.0) * 0.05;
+    let adjust = if gap_m > 180.0 {
+        reach(gap_m)
+    } else if gap_m < -180.0 {
+        -reach(-gap_m)
+    } else {
+        0.0
+    };
+    (base + personality) * (1.0 + adjust)
 }
 
 pub fn format_time_ms(ms: u32) -> String {
@@ -2129,5 +2210,76 @@ mod tests {
         assert_eq!(save.records["shanghai_bund"].best_sectors, best);
         let next = RaceSession::new(&reg, &save, RaceMode::TimeAttack, "shanghai_bund", None, None);
         assert_eq!(next.ref_sectors, best);
+    }
+
+    #[test]
+    fn quick_race_puts_three_rivals_ahead_and_finishes() {
+        let reg = Registry::load().unwrap();
+        let save = SaveData::fresh(&reg);
+        let mut sim = RaceSession::new(&reg, &save, RaceMode::StreetRace, "shanghai_bund", None, None);
+        assert_eq!(sim.active_racer_count(), 4);
+        assert_eq!(sim.player_place(), 4, "the player starts at the back");
+        assert!(
+            sim.racers.iter().all(|r| r.lap == 0),
+            "the whole grid is behind the line"
+        );
+        for _ in 0..40_000 {
+            let inp = sim.autopilot_input(0);
+            sim.step(inp, &reg);
+            if sim.outcome.is_some() {
+                break;
+            }
+        }
+        let out = sim.outcome.as_ref().expect("the street race finishes");
+        assert_eq!(out.total_racers, 4);
+        assert!((1..=4).contains(&out.place));
+        assert!(out.coins_earned >= 100);
+    }
+
+    #[test]
+    fn rival_catch_up_is_gentle_and_capped() {
+        for style in [AiStyle::Aggressive, AiStyle::Smooth, AiStyle::Blocker] {
+            for tier in 0..5 {
+                let base = rival_pace(style, tier, 0.0);
+                assert_eq!(rival_pace(style, tier, 170.0), base, "no help within 180 m");
+                assert_eq!(rival_pace(style, tier, -170.0), base);
+                let behind = rival_pace(style, tier, 2000.0);
+                assert!(behind > base && behind <= base * 1.05 + 1e-6, "{behind} vs {base}");
+                let ahead = rival_pace(style, tier, -2000.0);
+                assert!(ahead < base && ahead >= base * 0.95 - 1e-6, "{ahead} vs {base}");
+            }
+        }
+    }
+
+    #[test]
+    fn rivals_get_stronger_with_the_licence() {
+        assert!(rival_upgrade_level(4) > rival_upgrade_level(0));
+        for style in [AiStyle::Aggressive, AiStyle::Smooth, AiStyle::Blocker] {
+            assert!(rival_pace(style, 4, 0.0) > rival_pace(style, 0, 0.0));
+        }
+        let reg = Registry::load().unwrap();
+        let mut save = SaveData::fresh(&reg);
+        let rookie = RaceSession::new(&reg, &save, RaceMode::StreetRace, "shanghai_bund", None, None);
+        save.license = LicenseTier::Pro;
+        let pro = RaceSession::new(&reg, &save, RaceMode::StreetRace, "shanghai_bund", None, None);
+        assert_eq!(rookie.racers[1].upgrade_levels, [1; 4]);
+        assert_eq!(pro.racers[1].upgrade_levels, [4; 4]);
+    }
+
+    #[test]
+    fn the_start_line_does_not_count_as_a_lap() {
+        let reg = Registry::load().unwrap();
+        let save = SaveData::fresh(&reg);
+        let mut sim = RaceSession::new(&reg, &save, RaceMode::TimeAttack, "shanghai_bund", None, None);
+        sim.countdown_t = 0.0;
+        assert_eq!(sim.player().lap, 0);
+        assert!(sim.player().total_progress < 0.0);
+        for _ in 0..600 {
+            let inp = sim.autopilot_input(0);
+            sim.step(inp, &reg);
+        }
+        assert_eq!(sim.player().lap, 1);
+        let p = sim.player().total_progress;
+        assert!(p > 0.0 && p < sim.track.total_len * 0.6, "progress {p}");
     }
 }

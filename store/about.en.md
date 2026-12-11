@@ -4,14 +4,17 @@
 
 ## What You Can Do
 
+- **Race Three AI Rivals**: Quick Race puts you at the back of a 4-kart, 3-lap street race against KAI, MAX and LEO, each with a different driving style, a name tag and a live place. They get stronger as your license grows, and the HUD calls out overtakes, being passed, gaps and the final lap.
+- **Engine, Tyres and Music**: the engine note follows your speed, drifts squeal, nearby rivals are audible, and the lobby and races have their own looping tracks (switch music off in the pause menu). All synthesized at startup, so the download stays small.
 - **Master 120 Hz PopKart Drift Tech**: Pull off clean corner drifts, counter-steer mini-boosts, chained double-boosts, straight-line cut-drifts, continuous N2O drag-drifts, and high-speed wall slides.
-- **Six Race Modes**:
-  1. **Drift Lab**: Zero-penalty proving ground with live telemetry and 6 technique challenge cards.
-  2. **Time Attack**: 2-lap sprint against Bronze, Silver, Gold, and Personal Best ghost racers.
-  3. **Checkpoint Rush**: Countdown survival through glowing neon gates — boost across to trigger **Hot Gate** time, N2O, and coin combos.
-  4. **Knockout Race**: 4-kart 3-lap elimination where 4th place drops out every lap until a 1v1 finale.
-  5. **City F1 GP**: 1-lap Q1 qualifying plus a 4-lap street race with tire wear, a 2.5-second **Pit Stop** (fresh softs + full dual N2O), and dual **DRS** slipstream zones.
-  6. **World Tour Cup**: Multi-stage points tournament with inter-stage garage tuning and car swapping.
+- **Seven Race Modes**:
+  1. **Street Race**: The Quick Race: 4 karts, 3 laps, you start last against KAI, MAX and LEO.
+  2. **Drift Lab**: Zero-penalty proving ground with live telemetry and 6 technique challenge cards.
+  3. **Time Attack**: 2-lap sprint against Bronze, Silver, Gold, and Personal Best ghost racers.
+  4. **Checkpoint Rush**: Countdown survival through glowing neon gates — boost across to trigger **Hot Gate** time, N2O, and coin combos.
+  5. **Knockout Race**: 4-kart 3-lap elimination where 4th place drops out every lap until a 1v1 finale.
+  6. **City F1 GP**: 1-lap Q1 qualifying plus a 4-lap street race with tire wear, a 2.5-second **Pit Stop** (fresh softs + full dual N2O), and dual **DRS** slipstream zones.
+  7. **World Tour Cup**: Multi-stage points tournament with inter-stage garage tuning and car swapping.
 - **Meme Garage, Socket Upgrades & Clunker Economy**: Start with **OFO-199** and save coins for **TOFU-86**. Upgrade Engine, Tires, Nitro, and Drift ECU across 4 levels with visible 3D parts, swap paint and nitro flame colors, and manage each kart's full-power mileage: when it wears out into a smoking Clunker (`-20%` top speed), keep driving it, collect it, or scrap it for coins toward a fresh ride.
 - **Five-Tier License Ladder**: Earn Rookie, L3, L2, L1, and PRO certifications to unlock faster S1–S4 speed classes and coin bonuses.
 
