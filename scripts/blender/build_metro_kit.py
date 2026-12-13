@@ -359,31 +359,34 @@ def write_png_rgba(path, arr_u8):
 
 
 def make_road(path):
-    """Racing asphalt strip (unchanged from the v0.2 seed generator; sampled with REPEAT along V)."""
-    road = np.zeros((512, 512, 4), dtype=np.uint8)
+    """A repeatable asphalt strip with rubbed-in lane paint and cast concrete kerbs."""
+    size = 512
+    road = np.empty((size, size, 4), dtype=np.uint8)
     road[:, :, 3] = 255
-    rng_r = np.random.default_rng(77)
-    noise = rng_r.integers(-9, 10, size=(512, 512, 1))
-    base_asphalt = np.array([70, 78, 92], dtype=np.int16)
-    road[:, :, :3] = np.clip(base_asphalt + noise, 0, 255).astype(np.uint8)
-    xs = np.linspace(0.0, 1.0, 512)
-    groove = np.exp(-((xs - 0.31) / 0.085) ** 2) + np.exp(-((xs - 0.69) / 0.085) ** 2)
-    for c in range(3):
-        road[:, :, c] = np.clip(road[:, :, c].astype(np.float32) - groove[None, :] * 12.0, 0, 255).astype(np.uint8)
-    road[0:3, :, :3] = np.clip(road[0:3, :, :3].astype(int) - 12, 0, 255)
-    road[256:259, :, :3] = np.clip(road[256:259, :, :3].astype(int) - 10, 0, 255)
-    road[:, 38:52, :3] = (242, 246, 252)
-    road[:, 460:474, :3] = (242, 246, 252)
+    x = np.arange(size)[None, :] / size
+    y = np.arange(size)[:, None] / size
+    grain = np.random.default_rng(77).integers(-5, 6, size=(size, size))
+    wear = -6 * (np.exp(-((x - 0.30) / 0.08) ** 2) + np.exp(-((x - 0.70) / 0.08) ** 2))
+    mottling = 2.0 * np.sin(math.tau * (4 * x + 3 * y)) + 1.3 * np.cos(math.tau * (7 * x - 5 * y))
+    road[:, :, :3] = np.clip(
+        np.array([66, 69, 76]) + (grain + wear + mottling)[:, :, None], 0, 255
+    ).astype(np.uint8)
+    for line in (slice(42, 49), slice(463, 470)):
+        road[:, line, :3] = np.array([213, 202, 179]) + grain[:, line, None] // 2
     for y0 in (24, 280):
-        road[y0:y0 + 140, 250:262, :3] = (255, 208, 36)
-    for seg in range(4):
-        y0 = seg * 128
-        y1 = y0 + 128
-        c = (238, 52, 46) if seg % 2 == 0 else (248, 250, 252)
-        road[y0:y1, 0:38, :3] = c
-        road[y0:y1, 474:512, :3] = c
-        road[y0:y1, 36:39, :3] = (46, 52, 64)
-        road[y0:y1, 473:476, :3] = (46, 52, 64)
+        lane = slice(y0, y0 + 116)
+        road[lane, 253:259, :3] = np.array([157, 148, 131]) + grain[lane, 253:259, None]
+    for curb in (slice(0, 38), slice(474, 512)):
+        for start in range(0, size, 128):
+            slab = slice(start, start + 128)
+            color = np.array([183, 67, 55] if start % 256 == 0 else [204, 195, 177])
+            road[slab, curb, :3] = color + grain[slab, curb, None] // 2
+            road[start:start + 2, curb, :3] = color * 0.55
+        # The molded grooves read softly at speed instead of aliasing into high-contrast stripes.
+        grooves = road[7::16, curb, :3]
+        grooves[:] = (grooves * 0.83).astype(np.uint8)
+    road[:, 37:40, :3] = (44, 47, 54)
+    road[:, 472:475, :3] = (44, 47, 54)
     write_png_rgba(path, road)
 
 
@@ -879,4 +882,5 @@ def main():
         print(f"=== BLOCK {name:16s} {L.tri_count():5d} tris {size / 1024:6.1f} KB")
 
 
-main()
+if __name__ == "__main__":
+    main()

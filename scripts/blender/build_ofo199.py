@@ -15,6 +15,10 @@ import math
 import os
 import sys
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cclib as L
+
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 GLB_PATH = os.path.abspath(argv[0] if len(argv) >= 1 else os.path.join(REPO, "assets", "vehicles", "ofo199", "body.glb"))
@@ -24,7 +28,7 @@ os.makedirs(os.path.dirname(GLB_PATH), exist_ok=True)
 
 # Resolution knobs. res_u scales curve resolution, bevel_max caps curve bevel resolution
 # (0 = 4-sided, 1 = 8-sided tube), cyl/sph scale primitive segment counts.
-HI = dict(wheel=14, torus_major=14, torus_minor=3, res_u=0.4, bevel_max=1, cyl=0.85, sph=0.7, bike_torus=(12, 4, 10, 3),
+HI = dict(wheel=18, torus_major=16, torus_minor=3, res_u=0.4, bevel_max=1, cyl=0.85, sph=0.7, bike_torus=(12, 4, 10, 3),
           mud=0.75, nozzle=10, detail=True)
 LITE = dict(wheel=10, torus_major=10, torus_minor=3, res_u=0.25, bevel_max=0, cyl=0.5, sph=0.5, bike_torus=(8, 3, 8, 3),
             mud=0.4, nozzle=8, detail=False)
@@ -62,7 +66,10 @@ def make_mat(name, color, metallic=0.0, roughness=0.4, emission=None, emission_s
 
 # Primary paintable material name contract: Mat_PaintPrimary
 M_YELLOW      = make_mat("Mat_PaintPrimary", (0.96, 0.72, 0.03), metallic=0.10, roughness=0.25, coat=0.45)
-M_CHARCOAL    = make_mat("Chassis_Charcoal", (0.11, 0.13, 0.16), metallic=0.35, roughness=0.44)
+M_CHARCOAL    = make_mat("Chassis_Charcoal", L.hexc("#29333C"), metallic=0.35, roughness=0.44)
+M_FAIRING     = make_mat("Fairing_Lower",    L.hexc("#3D4B58"), metallic=0.26, roughness=0.38)
+M_VENT        = make_mat("Intake_Recess",    L.hexc("#17222B"), metallic=0.18, roughness=0.56)
+M_STRIPE      = make_mat("Race_Ivory",       L.hexc("#F7ECCF"), metallic=0.04, roughness=0.30)
 M_DARK_METAL  = make_mat("Dark_Metal",       (0.17, 0.19, 0.23), metallic=0.68, roughness=0.34)
 M_CHROME      = make_mat("Brushed_Chrome",   (0.76, 0.80, 0.85), metallic=0.92, roughness=0.22)
 M_GUNMETAL    = make_mat("Rim_Gunmetal",     (0.26, 0.29, 0.34), metallic=0.80, roughness=0.28)
@@ -71,7 +78,8 @@ M_SADDLE      = make_mat("Saddle_Leather",   (0.075, 0.08, 0.09), metallic=0.05,
 M_CARBON      = make_mat("Matte_Carbon",     (0.08, 0.09, 0.11), metallic=0.28, roughness=0.36, coat=0.25)
 M_CALIPER_RED = make_mat("Caliper_Red",      (0.84, 0.09, 0.07), metallic=0.35, roughness=0.26)
 M_ROTOR       = make_mat("Brake_Rotor",      (0.55, 0.58, 0.62), metallic=0.88, roughness=0.26)
-M_TAIL_RED    = make_mat("Tail_Red",         (0.95, 0.08, 0.06), metallic=0.1,  roughness=0.20, emission=(0.95, 0.10, 0.06), emission_strength=2.2)
+M_TAIL_RED    = make_mat("Tail_Red",         L.hexc("#FF4D36"), metallic=0.1, roughness=0.20,
+                         emission=(0.95, 0.10, 0.06), emission_strength=2.2)
 M_BRASS       = make_mat("Bell_Brass",       (0.90, 0.70, 0.18), metallic=0.92, roughness=0.18)
 M_HEADLIGHT   = make_mat("Headlight_Glow",   (1.00, 0.96, 0.82), metallic=0.0,  roughness=0.10, emission=(1.0, 0.94, 0.75), emission_strength=3.6)
 M_NITRO_BLUE  = make_mat("Nitro_Tank_Blue",  (0.03, 0.48, 0.78), metallic=0.84, roughness=0.20, coat=0.55)
@@ -446,6 +454,70 @@ def build_nitro_cannon(name, loc, rot):
     return obj
 
 
+def sculpted_sidepod(side):
+    """Long taper, a shoulder carrying the paint, and a slightly tucked rocker."""
+    silhouette = (
+        (-0.38, 0.392, 0.482, 0.25),
+        (-0.24, 0.346, 0.565, 0.33),
+        ( 0.09, 0.347, 0.607, 0.365),
+        ( 0.29, 0.377, 0.588, 0.334),
+        ( 0.39, 0.417, 0.517, 0.252),
+    )
+    if Q.get("ai"):
+        silhouette = silhouette[::2]
+    elif not Q["detail"]:
+        silhouette = (silhouette[0], *silhouette[2:])
+    rings = [
+        [(side*x, y, z) for x, z in (
+            (inner, 0.185), (outer - 0.035, 0.169), (outer, 0.234),
+            (outer - 0.028, top - 0.026), (outer - 0.08, top), (inner, top - 0.019),
+        )]
+        for y, inner, outer, top in silhouette
+    ]
+    fairing = L.loft(f"Side_Fairing_{side}", rings, M_YELLOW, split=None)
+    fairing.data.materials.append(M_FAIRING)
+    for face in fairing.data.polygons:
+        if face.center.z < 0.216:
+            face.material_index = 1
+    return L.finish(fairing, split=43)
+
+
+def race_nose():
+    rings = [
+        [(-width, y, 0.187), (width, y, 0.187), (width, y, crown - 0.046),
+         (width * 0.63, y, crown), (-width * 0.63, y, crown), (-width, y, crown - 0.046)]
+        for y, width, crown in (
+            (-1.055, 0.315, 0.270), (-0.935, 0.390, 0.326),
+            (-0.806, 0.32, 0.374), (-0.702, 0.20, 0.353),
+        )
+    ]
+    return L.loft("Race_Nose", rings, M_YELLOW, split=41)
+
+
+def tail_fairing():
+    # Rear lens and panel sit above the tank, with the pipes and fenders clear.
+    tail = []
+    for side in (-1, 1):
+        shell = [(side * x, y, z) for x, y, z in (
+            (0.13, 0.866, 0.53), (0.35, 0.850, 0.53), (0.42, 0.773, 0.60),
+            (0.367, 0.742, 0.724), (0.137, 0.824, 0.704),
+        )]
+        tail.append(L.prism(f"Tail_Cowling_{side}", shell, (0, 0.048, 0), M_YELLOW, split=36))
+        tail.append(L.prism(f"Tail_Light_{side}", [
+            (side * 0.147, 0.918, 0.565), (side * 0.303, 0.908, 0.565),
+            (side * 0.354, 0.895, 0.630), (side * 0.147, 0.918, 0.630),
+        ], (0, -0.034, 0), M_TAIL_RED, split=36))
+    if not Q.get("ai"):
+        tail.append(L.prism("Plate_Recess", [
+            (-0.143, 0.912, 0.553), (0.143, 0.912, 0.553), (0.143, 0.912, 0.699), (-0.143, 0.912, 0.699),
+        ], (0, -0.06, 0), M_CHARCOAL, split=36))
+        tail.append(L.uv_quad("Plate_199_Rear", [
+            (0.128, 0.920, 0.555), (-0.128, 0.920, 0.555),
+            (-0.128, 0.920, 0.692), (0.128, 0.920, 0.692),
+        ], M_PLATE_199))
+    return tail
+
+
 def build_model():
     root = bpy.data.objects.new("OFO199_Root", None)
     scene.collection.objects.link(root)
@@ -468,7 +540,7 @@ def build_model():
     for side in (-1.0, 1.0):
         chassis_parts.append(make_tube_curve(f"Rail_{side}", [(side * 0.33, -0.92, 0.16), (side * 0.37, -0.52, 0.16), (side * 0.35, 0.56, 0.16), (side * 0.39, 0.88, 0.20)], 0.025, M_CHARCOAL, res_u=4, bevel_res=1))
         chassis_parts.append(make_tube_curve(f"FrontBar_{side}", [(side * 0.24, -0.96, 0.25), (side * 0.33, -0.78, 0.23), (side * 0.28, -0.45, 0.21)], 0.020, M_CHARCOAL, res_u=3, bevel_res=1))
-        if not Q.get("ai"):
+        if Q["detail"]:
             chassis_parts.append(make_tube_curve(f"TieRod_{side}", [(side * 0.16, -0.66, 0.26), (side * 0.46, -0.66, 0.28)], 0.015, M_CHROME, res_u=1, bevel_res=0))
         if Q["detail"]:
             chassis_parts.append(make_tube_curve(f"LowArm_{side}", [(side * 0.26, -0.58, 0.17), (side * 0.46, -0.66, 0.22)], 0.017, M_DARK_METAL, res_u=1, bevel_res=0))
@@ -479,17 +551,24 @@ def build_model():
     chassis_parts.append(make_tube_curve("Rear_Hoop", [(-0.46, 0.72, 0.22), (-0.42, 0.96, 0.22), (0.0, 1.00, 0.22), (0.42, 0.96, 0.22), (0.46, 0.72, 0.22)], 0.025, M_CHARCOAL, res_u=4, bevel_res=1))
     chassis_parts.append(make_box("Floor_Pan", (0, 0.0, 0.145), (0.64, 1.24, 0.032), mat=M_CHARCOAL, bevel=0.0))
     chassis_parts.append(make_box("Front_Splitter", (0, -0.96, 0.125), (1.06, 0.22, 0.052), mat=M_CHARCOAL, bevel=0.012))
-    chassis_parts.append(make_box("Front_Bumper",   (0, -0.92, 0.205), (0.86, 0.16, 0.062), mat=M_CHARCOAL, bevel=0.012))
+    chassis_parts.append(race_nose())
+    if not Q.get("ai"):
+        for side in (-1, 1):
+            slit = [(side * x, -1.059, z)
+                    for x, z in ((0.043, 0.212), (0.277, 0.212), (0.252, 0.234), (0.069, 0.234))]
+            if side < 0:
+                slit.reverse()
+            chassis_parts.append(L.ngon(f"Front_Intake_{side}", slit, M_VENT))
     for side in (-1.0, 1.0):
+        chassis_parts.append(sculpted_sidepod(side))
         if not Q.get("ai"):
-            chassis_parts.append(make_box(f"Winglet_{side}",   (side * 0.53, -0.94, 0.175), (0.042, 0.24, 0.12), mat=M_CHARCOAL, bevel=0.0))
-            chassis_parts.append(make_box(f"SplitTrim_{side}", (side * 0.42, -1.06, 0.115), (0.24, 0.024, 0.024), mat=M_YELLOW, bevel=0.0))
-        chassis_parts.append(make_box(f"Sidepod_{side}",   (side * 0.45, 0.04, 0.24), (0.20, 0.68, 0.175), mat=M_CHARCOAL, bevel=0.024))
-        if not Q.get("ai"):
-            chassis_parts.append(make_box(f"SidepodV_{side}",  (side * 0.45, -0.295, 0.23), (0.14, 0.04, 0.095), mat=M_TIRE, bevel=0.0))
-        chassis_parts.append(make_box(f"SidepodYL_{side}", (side * 0.553, 0.04, 0.195), (0.016, 0.50, 0.022), mat=M_YELLOW, bevel=0.0))
-        if not Q.get("ai"):
-            chassis_parts.append(make_box(f"SidepodYH_{side}", (side * 0.553, 0.27, 0.25), (0.016, 0.07, 0.105), rot=(0.45, 0, 0), mat=M_YELLOW, bevel=0.0))
+            details = [
+                (M_VENT, ((-0.18, 0.617, 0.223), (0.068, 0.615, 0.223), (0.158, 0.612, 0.283), (-0.155, 0.610, 0.283))),
+                (M_STRIPE, ((0.13, 0.615, 0.222), (0.158, 0.613, 0.222), (0.246, 0.606, 0.284), (0.211, 0.610, 0.284))),
+            ]
+            for i, (material, points) in enumerate(details):
+                verts = [(side * x, y, z) for y, x, z in points]
+                chassis_parts.append(flat_poly(f"Fairing_Accent_{side}_{i}", verts, material, side > 0))
     join_objects("Chassis_Kart", chassis_parts, parent=root)
 
     # 3. ICONIC YELLOW OFO SHARED-BIKE FRAME, FORKS, MUDGUARDS, LOCK & PEDALS
@@ -501,8 +580,10 @@ def build_model():
     bike_parts.append(make_box("Fork_Crown", (0, -0.51, 0.71), (0.14, 0.06, 0.045), rot=(0.3, 0, 0), mat=M_YELLOW, bevel=0.0))
     for side in (-1.0, 1.0):
         bike_parts.append(make_tube_curve(f"FrontFork_{side}", [(side * 0.05, -0.51, 0.71), (side * 0.12, -0.57, 0.52), (side * 0.16, -0.66, 0.27)], 0.021, M_YELLOW, res_u=4, bevel_res=1))
-        bike_parts.append(make_tube_curve(f"Seatstay_{side}",  [(side * 0.04,  0.24, 0.76), (side * 0.09,  0.46, 0.56), (side * 0.10,  0.62, 0.35)], 0.018, M_YELLOW, res_u=3, bevel_res=1))
-        bike_parts.append(make_tube_curve(f"Chainstay_{side}", [(side * 0.05,  0.14, 0.32), (side * 0.09,  0.38, 0.32), (side * 0.10,  0.62, 0.35)], 0.019, M_YELLOW, res_u=3, bevel_res=1))
+        if not Q.get("ai"):
+            bike_parts.append(make_tube_curve(f"Seatstay_{side}",  [(side * 0.04,  0.24, 0.76), (side * 0.09,  0.46, 0.56), (side * 0.10,  0.62, 0.35)], 0.018, M_YELLOW, res_u=3, bevel_res=1))
+        if Q["detail"]:
+            bike_parts.append(make_tube_curve(f"Chainstay_{side}", [(side * 0.05,  0.14, 0.32), (side * 0.09,  0.38, 0.32), (side * 0.10,  0.62, 0.35)], 0.019, M_YELLOW, res_u=3, bevel_res=1))
 
     bike_parts.append(make_mudguard_arc("Front_Mudguard", -0.62, 0.34, 0.32, 48, 108, steps=6))
     bike_parts.append(make_mudguard_arc("Rear_Mudguard",   0.62, 0.36, 0.335, 22, 168, steps=8))
@@ -564,6 +645,13 @@ def build_model():
         cockpit_parts.append(make_sphere("Saddle_Nose", (0, 0.20, 1.055), 0.074, scale=(0.82, 1.62, 0.44), segs=10, rings=6, mat=M_SADDLE))
     for side in ((-1.0, 1.0) if Q["detail"] else ()):
         cockpit_parts.append(make_cyl(f"SaddleSpring_{side}", (side * 0.075, 0.36, 1.00), 0.025, 0.072, verts=6, mat=M_CHROME))
+    if not Q.get("ai"):
+        for side in (-1.0, 1.0):
+            cockpit_parts.append(make_tube_curve(f"Footrest_Brace_{side}", [
+                (side * 0.025, 0.14, 0.65), (side * 0.071, -0.015, 0.777),
+            ], 0.012, M_DARK_METAL, res_u=1, bevel_res=0))
+            cockpit_parts.append(make_box(f"Footrest_Pad_{side}", (side * 0.087, -0.052, 0.781),
+                                          (0.115, 0.145, 0.025), mat=M_VENT, bevel=0.007))
     join_objects("Handlebars_Cockpit", cockpit_parts, parent=root)
 
     # 6. RECTANGULAR WIRE BASKET + CRISP UV "199" PLATE + BOBA + SCALLIONS
@@ -650,7 +738,7 @@ def build_model():
         mod_parts.append(make_tube_curve(f"RackBar_{rx}", [(rx, 0.42, 0.80), (rx, 0.85, 0.80)], 0.007, M_CHARCOAL, res_u=1, bevel_res=0, poly=True))
     for side in (-1.0, 1.0):
         mod_parts.append(make_tube_curve(f"RackLeg_{side}", [(side*0.14, 0.78, 0.80), (side*0.12, 0.64, 0.36)], 0.009, M_CHARCOAL, res_u=1, bevel_res=0, poly=True))
-    mod_parts.append(make_box("Tail_Reflector", (0, 0.87, 0.77), (0.11, 0.022, 0.045), mat=M_TAIL_RED, bevel=0.0))
+    mod_parts.extend(tail_fairing())
 
     for side in (-1.0, 1.0):
         mod_parts.append(make_box(f"WingStrut_{side}", (side*0.13, 0.76, 0.88), (0.018, 0.065, 0.15), rot=(0.25, 0, 0), mat=M_DARK_METAL, bevel=0.0))

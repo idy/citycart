@@ -396,15 +396,17 @@ pub struct SaveData {
     pub novice_boost_assist: bool,
     pub tour_wins: u32,
     /// Background music on/off (pause menu).
-    #[serde(default = "music_on_default")]
+    #[serde(default = "enabled_by_default")]
     pub music_on: bool,
+    #[serde(default = "enabled_by_default")]
+    pub rumble_on: bool,
     #[serde(skip)]
     pub save_dir: PathBuf,
     #[serde(skip)]
     pub last_write_failed: bool,
 }
 
-fn music_on_default() -> bool {
+fn enabled_by_default() -> bool {
     true
 }
 
@@ -428,6 +430,7 @@ impl SaveData {
             novice_boost_assist: true,
             tour_wins: 0,
             music_on: true,
+            rumble_on: true,
             save_dir: Self::resolve_dir(),
             last_write_failed: false,
         }

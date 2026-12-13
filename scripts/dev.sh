@@ -18,8 +18,14 @@ case "$mode" in
     web) exec bash scripts/web.sh "$@" ;;
     test-web)
         if [[ -z ${GIZLET_INPUT_SDK:-} ]]; then
-            manifest=$(cargo metadata --locked --format-version=1 --filter-platform wasm32-unknown-emscripten | "${PYTHON:-python3}" -c \
-                'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gizlet-device-input"))')
+            manifest=$(cargo metadata --locked --format-version=1 --filter-platform wasm32-unknown-emscripten | "${PYTHON:-python3}" -c '
+import json, sys
+metadata = json.load(sys.stdin)
+graph = metadata["resolve"]
+root = next(node for node in graph["nodes"] if node["id"] == graph["root"])
+dependency = next(dep["pkg"] for dep in root["deps"] if dep["name"] == "gizlet_device_input")
+print(next(pkg["manifest_path"] for pkg in metadata["packages"] if pkg["id"] == dependency))
+')
             export GIZLET_INPUT_SDK="$(dirname "$manifest")/web/src"
         fi
         node web/playtest.mjs "$@"

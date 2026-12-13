@@ -42,8 +42,11 @@ pub struct EngineMix {
     /// Player speed as a fraction of the kart's top speed (boosts go above 1).
     pub speed: f32,
     pub throttle: bool,
-    /// Tyre squeal amount 0..1 (drifting, wall slides).
+    /// Boost load, from a short kick through full nitro.
+    pub boost: f32,
+    /// Tyre squeal amount 0..1, based on lateral slip speed.
     pub squeal: f32,
+    pub wall_scrape: bool,
     /// Nearest rival: (closeness 0..1, its speed fraction).
     pub rival: Option<(f32, f32)>,
 }
@@ -55,6 +58,7 @@ struct Loop {
     started: bool,
     playing: bool,
     vol: f32,
+    pitch: f32,
 }
 
 impl Loop {
@@ -70,6 +74,7 @@ impl Loop {
             started: false,
             playing: false,
             vol: 0.0,
+            pitch: 1.0,
         })
     }
 
@@ -78,6 +83,7 @@ impl Loop {
     fn drive(&mut self, target: f32, rate: f32, pitch: f32, dt: f32) {
         let step = rate * dt;
         self.vol += (target - self.vol).clamp(-step, step);
+        self.pitch += (pitch - self.pitch) * (1.0 - (-16.0 * dt).exp());
         unsafe {
             if self.vol > 0.003 {
                 if !self.playing {
@@ -90,7 +96,7 @@ impl Loop {
                     self.playing = true;
                 }
                 ffi::SetMusicVolume(self.music, self.vol);
-                ffi::SetMusicPitch(self.music, pitch.clamp(0.25, 3.0));
+                ffi::SetMusicPitch(self.music, self.pitch.clamp(0.25, 3.0));
                 ffi::UpdateMusicStream(self.music);
             } else if self.playing {
                 ffi::PauseMusicStream(self.music);
@@ -113,9 +119,13 @@ pub struct AudioBank {
     mini: Sound,
     double_b: Sound,
     nitro: Sound,
+    drift_bite: Sound,
+    drift_cut: Sound,
     coin: Sound,
     gate: Sound,
     scrape: Sound,
+    impact: Sound,
+    kart_contact: Sound,
     cough: Sound,
     pit: Sound,
     lap: Sound,
@@ -137,26 +147,30 @@ pub struct AudioBank {
     music_on: bool,
 }
 
-fn synth_sound(dur_s: f32, f: impl Fn(f32, f32) -> f32) -> Sound {
-    let rate = RATE;
-    let count = ((dur_s * rate as f32) as usize).max(64);
-    let mut pcm = Vec::with_capacity(count);
-    for i in 0..count {
-        let t = i as f32 / rate as f32;
-        let u = i as f32 / count as f32;
-        let sample = (f(t, u).clamp(-1.0, 1.0) * 26000.0) as i16;
-        pcm.push(sample);
-    }
+fn load_sound(mut pcm: Vec<i16>) -> Sound {
     unsafe {
         let wave = Wave {
-            frameCount: count as u32,
-            sampleRate: rate,
+            frameCount: pcm.len() as u32,
+            sampleRate: RATE,
             sampleSize: 16,
             channels: 1,
             data: pcm.as_mut_ptr().cast(),
         };
         ffi::LoadSoundFromWave(wave)
     }
+}
+
+fn synth_sound(dur_s: f32, f: impl Fn(f32, f32) -> f32) -> Sound {
+    let count = ((dur_s * RATE as f32) as usize).max(64);
+    let pcm = (0..count)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let u = i as f32 / (count - 1) as f32;
+            let edge = (t / 0.004).min(dur_s * (1.0 - u) / 0.012).clamp(0.0, 1.0);
+            (f(t, u).clamp(-1.0, 1.0) * edge * 26000.0) as i16
+        })
+        .collect();
+    load_sound(pcm)
 }
 
 fn render_songs() -> [Vec<u8>; 2] {
@@ -176,9 +190,13 @@ impl AudioBank {
                 mini: Sound::default(),
                 double_b: Sound::default(),
                 nitro: Sound::default(),
+                drift_bite: Sound::default(),
+                drift_cut: Sound::default(),
                 coin: Sound::default(),
                 gate: Sound::default(),
                 scrape: Sound::default(),
+                impact: Sound::default(),
+                kart_contact: Sound::default(),
                 cough: Sound::default(),
                 pit: Sound::default(),
                 lap: Sound::default(),
@@ -214,17 +232,11 @@ impl AudioBank {
             go: synth_sound(0.28, |t, u| {
                 ((TAU * 880.0 * t).sin() + 0.5 * (TAU * 1320.0 * t).sin()) * (1.0 - u) * 0.4
             }),
-            mini: synth_sound(0.22, |t, u| {
-                (TAU * (380.0 + u * 620.0) * t).sin() * (1.0 - u * 0.85) * 0.42
-            }),
-            double_b: synth_sound(0.32, |t, u| {
-                let freq = if u < 0.4 { 480.0 + u * 800.0 } else { 720.0 + u * 900.0 };
-                (TAU * freq * t).sin() * (1.0 - u * 0.8) * 0.45
-            }),
-            nitro: synth_sound(0.45, |t, u| {
-                let noise = ((t * 17923.0).sin() * 43758.5453).fract() * 2.0 - 1.0;
-                ((TAU * (220.0 + u * 540.0) * t).sin() * 0.5 + noise * 0.28) * (1.0 - u * 0.7) * 0.45
-            }),
+            mini: load_sound(RaceCue::Mini.pcm()),
+            double_b: load_sound(RaceCue::Double.pcm()),
+            nitro: load_sound(RaceCue::Nitro.pcm()),
+            drift_bite: load_sound(RaceCue::Bite.pcm()),
+            drift_cut: load_sound(RaceCue::Cut.pcm()),
             coin: synth_sound(0.16, |t, u| {
                 let f = if u < 0.35 { 988.0 } else { 1318.5 };
                 (TAU * f * t).sin() * (1.0 - u) * 0.42
@@ -233,10 +245,9 @@ impl AudioBank {
                 let f = if u < 0.5 { 660.0 } else { 990.0 };
                 (TAU * f * t).sin() * (1.0 - u * 0.8) * 0.45
             }),
-            scrape: synth_sound(0.18, |t, u| {
-                let noise = ((t * 9811.0).sin() * 21317.1).fract() * 2.0 - 1.0;
-                noise * (1.0 - u) * 0.28
-            }),
+            scrape: load_sound(RaceCue::Scrape.pcm()),
+            impact: load_sound(RaceCue::Impact.pcm()),
+            kart_contact: load_sound(RaceCue::Contact.pcm()),
             cough: synth_sound(0.26, |t, u| {
                 let pulse = if (u * 5.0).fract() < 0.45 { 1.0 } else { 0.15 };
                 (TAU * (110.0 - u * 45.0) * t).sin() * pulse * (1.0 - u) * 0.42
@@ -339,9 +350,13 @@ impl AudioBank {
             SfxEvent::MiniBoost => self.mini,
             SfxEvent::DoubleBoost => self.double_b,
             SfxEvent::NitroFire => self.nitro,
+            SfxEvent::DriftBite => self.drift_bite,
+            SfxEvent::DriftCut => self.drift_cut,
             SfxEvent::CoinPickup => self.coin,
             SfxEvent::GatePass => self.gate,
             SfxEvent::WallScrape => self.scrape,
+            SfxEvent::WallImpact => self.impact,
+            SfxEvent::KartContact => self.kart_contact,
             SfxEvent::ClunkerCough => self.cough,
             SfxEvent::PitComplete => self.pit,
             SfxEvent::LapChime => self.lap,
@@ -363,10 +378,15 @@ impl AudioBank {
                 self.race = Loop::load(race);
             }
         }
+        let live = mix.on && !quiet;
+        let s = mix.speed.clamp(0.0, 1.6);
+        let gas = if mix.throttle { 1.0 } else { 0.0 };
+        let boost = mix.boost.clamp(0.0, 1.0);
+        let slide = mix.squeal.clamp(0.0, 1.0);
         let m = if self.music_on { 1.0 } else { 0.0 };
         let (lobby_v, race_v) = match scene {
             Scene::Menu => (0.42 * m, 0.0),
-            Scene::Race => (0.0, if quiet { 0.10 } else { 0.24 } * m),
+            Scene::Race => (0.0, (if quiet { 0.10 } else { 0.32 - 0.09 * slide.max(boost) }) * m),
         };
         if let Some(l) = &mut self.lobby {
             l.drive(lobby_v, 0.9, 1.0, dt);
@@ -375,27 +395,22 @@ impl AudioBank {
             l.drive(race_v, 0.9, 1.0, dt);
         }
 
-        let live = mix.on && !quiet;
-        let s = mix.speed.clamp(0.0, 1.6);
-        let gas = if mix.throttle { 1.0 } else { 0.0 };
         let engine_v = if live {
-            0.15 + 0.10 * s.min(1.0) + 0.07 * gas
+            0.10 + 0.08 * s.min(1.0) + 0.12 * gas + 0.035 * boost
         } else {
             0.0
         };
+        let engine_pitch = 0.55 + 0.86 * s + 0.17 * gas + 0.10 * slide + 0.17 * boost;
         if let Some(l) = &mut self.engine {
-            l.drive(engine_v, 2.5, 0.55 + 0.95 * s + 0.06 * gas, dt);
+            l.drive(engine_v, 3.0, engine_pitch, dt);
         }
-        let squeal_v = if live {
-            0.22 * mix.squeal.clamp(0.0, 1.0) * s.min(1.0)
-        } else {
-            0.0
-        };
+        let scrape = if mix.wall_scrape { 0.055 * s.min(1.0) } else { 0.0 };
+        let squeal_v = if live { (0.31 * slide).max(scrape) } else { 0.0 };
         if let Some(l) = &mut self.squeal {
-            l.drive(squeal_v, 4.0, 0.9 + 0.3 * s, dt);
+            l.drive(squeal_v, 6.0, 0.76 + 0.28 * s + 0.13 * slide, dt);
         }
         let (rival_v, rival_p) = match mix.rival {
-            Some((near, rs)) if live => (0.13 * near.clamp(0.0, 1.0), 0.6 + 0.95 * rs.clamp(0.0, 1.6)),
+            Some((near, rs)) if live => (0.15 * near.clamp(0.0, 1.0).powi(2), 0.69 + 0.83 * rs.clamp(0.0, 1.6)),
             _ => (0.0, 1.0),
         };
         if let Some(l) = &mut self.rival {
@@ -416,9 +431,13 @@ impl Drop for AudioBank {
                 self.mini,
                 self.double_b,
                 self.nitro,
+                self.drift_bite,
+                self.drift_cut,
                 self.coin,
                 self.gate,
                 self.scrape,
+                self.impact,
+                self.kart_contact,
                 self.cough,
                 self.pit,
                 self.lap,
@@ -530,7 +549,103 @@ fn bandpass_periodic(x: &[f32], f0: f32, q: f32) -> Vec<f32> {
     out
 }
 
-/// One second of buzzy kart engine at 110 Hz; pitched with speed in game.
+#[derive(Clone, Copy, Debug)]
+enum RaceCue {
+    Mini,
+    Double,
+    Nitro,
+    Bite,
+    Cut,
+    Scrape,
+    Impact,
+    Contact,
+}
+
+/// Sine with a linear frequency glide. The phase is the integral of frequency.
+fn glide(t: f32, start_hz: f32, end_hz: f32, duration: f32) -> f32 {
+    let progress = (t / duration).min(1.0);
+    let span = t.min(duration);
+    (TAU * (span * (start_hz + (end_hz - start_hz) * progress * 0.5) + (t - span) * end_hz)).sin()
+}
+
+fn boost_pulse(t: f32, air: f32, grit: f32, pitch: f32) -> f32 {
+    let pressure = glide(t, 145.0 * pitch, 75.0 * pitch, 0.062) * (-t * 32.0).exp();
+    let whistle = glide(t, 390.0 * pitch, 990.0 * pitch, 0.145) * (-t * 13.0).exp();
+    let hiss = (0.72 * air + 0.28 * grit) * (-t * 12.0).exp();
+    0.64 * pressure + 0.15 * whistle + 0.55 * hiss
+}
+
+impl RaceCue {
+    fn pcm(self) -> Vec<i16> {
+        let (duration, gain) = match self {
+            Self::Mini => (0.23, 0.42),
+            Self::Double => (0.36, 0.47),
+            Self::Nitro => (0.57, 0.53),
+            Self::Bite => (0.15, 0.32),
+            Self::Cut => (0.18, 0.36),
+            Self::Scrape => (0.15, 0.27),
+            Self::Impact => (0.24, 0.52),
+            Self::Contact => (0.11, 0.24),
+        };
+        let count = (duration * RATE as f32) as usize;
+        let noise = noise_table(count, 0xC173_8A61 + self as u32);
+        let grit = bandpass_periodic(&noise, 960.0, 0.88);
+        let air = bandpass_periodic(&noise, 2790.0, 0.91);
+        let samples: Vec<f32> = (0..count)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                let u = i as f32 / (count - 1) as f32;
+                let scratch = grit[i];
+                let hiss = air[i];
+                let sample = match self {
+                    Self::Mini => boost_pulse(t, hiss, scratch, 1.0),
+                    Self::Double => {
+                        let first = boost_pulse(t, hiss, scratch, 0.91) * 0.58;
+                        first
+                            + if t >= 0.087 {
+                                let delay = t - 0.087;
+                                boost_pulse(delay, hiss, scratch, 1.27) * (delay / 0.009).min(1.0)
+                            } else {
+                                0.0
+                            }
+                    }
+                    Self::Nitro => {
+                        let pop = glide(t, 195.0, 96.0, 0.095) * (-t * 18.0).exp();
+                        let jet = glide(t, 270.0, 880.0, 0.27) * (t * 13.0).min(1.0);
+                        0.72 * pop + (jet * 0.19 + 1.12 * hiss + 0.52 * scratch) * (-t * 4.8).exp()
+                    }
+                    Self::Bite => {
+                        let chirp = glide(t, 560.0, 1140.0, 0.092) * (-t * 25.0).exp();
+                        (0.95 * scratch + 0.56 * hiss) * (-t * 15.0).exp() + 0.25 * chirp
+                    }
+                    Self::Cut => {
+                        let rubber = glide(t, 1070.0, 370.0, 0.122) * (-t * 15.0).exp();
+                        let snap = (scratch + 0.65 * hiss) * (-t * 61.0).exp();
+                        0.42 * rubber + 0.85 * snap + 0.23 * glide(t, 184.0, 90.0, 0.09) * (-t * 27.0).exp()
+                    }
+                    Self::Scrape => {
+                        let ring = (TAU * 743.0 * t).sin() + 0.36 * (TAU * 1441.0 * t).sin();
+                        (0.96 * scratch + 0.82 * hiss + 0.20 * ring) * (-t * 20.0).exp()
+                    }
+                    Self::Impact => {
+                        let thud = glide(t, 174.0, 79.0, 0.078) * (-t * 29.0).exp();
+                        let rattle = (0.64 * scratch + 0.44 * hiss) * (0.72 + 0.28 * (TAU * 39.0 * t).cos());
+                        0.90 * thud + rattle * (-t * 21.0).exp()
+                    }
+                    Self::Contact => {
+                        let bumper = glide(t, 233.0, 118.0, 0.044) * (-t * 42.0).exp();
+                        0.67 * bumper + (0.78 * scratch + 0.31 * hiss) * (-t * 36.0).exp()
+                    }
+                };
+                let edge = (t / 0.005).min((1.0 - u) / 0.17).clamp(0.0, 1.0);
+                sample * edge
+            })
+            .collect();
+        to_pcm(&samples, gain)
+    }
+}
+
+/// One second of engine tone with exhaust pulses and a light upper rasp.
 pub fn engine_loop() -> Vec<f32> {
     let n = RATE as usize;
     let f0 = 110.0;
@@ -538,28 +653,32 @@ pub fn engine_loop() -> Vec<f32> {
     let raw: Vec<f32> = (0..n)
         .map(|i| {
             let t = i as f32 / RATE as f32;
-            let saw = 2.0 * (t * f0).fract() - 1.0;
-            // A firing thump every other cycle gives the two-stroke rattle.
-            let fire = (t * f0 * 0.5).fract();
-            let thump = (-fire * 10.0).exp() * 2.0 - 0.2;
-            let sub = (TAU * f0 * 0.5 * t).sin();
-            0.40 * saw + 0.36 * thump + 0.22 * sub + 0.10 * noise[i]
+            let f = TAU * f0 * t;
+            let fire = (t * f0).fract();
+            let pulse = (-fire * 7.0).exp() - 0.143;
+            let firing = 0.82 + 0.18 * (0.5 * f).cos();
+            let exhaust = 0.34 * f.sin() + 0.18 * (2.0 * f + 0.4).sin() + 0.08 * (3.0 * f).sin();
+            let rasp = (5.0 * f + 0.24 * (0.5 * f).sin()).sin();
+            exhaust + firing * (0.58 * pulse + 0.08 * rasp + 0.13 * noise[i] * (0.25 + 0.75 * pulse.abs()))
         })
         .collect();
     lowpass_periodic(&raw, 2600.0)
 }
 
-/// Half a second of tyre squeal: a wavering tone over band-passed noise.
+/// Half a second of tyre squeal, with asphalt grit under the rubber resonance.
 pub fn squeal_loop() -> Vec<f32> {
     let n = (RATE / 2) as usize;
-    let hiss = bandpass_periodic(&noise_table(n, 0x0BAD_5EED), 1700.0, 3.0);
+    let source = noise_table(n, 0x0BAD_5EED);
+    let grit = bandpass_periodic(&source, 690.0, 0.96);
+    let hiss = bandpass_periodic(&source, 1890.0, 1.28);
     (0..n)
         .map(|i| {
             let t = i as f32 / RATE as f32;
-            // 1180 Hz ± 40 Hz at 8 Hz: whole cycles in 0.5 s.
-            let tone = (TAU * 1180.0 * t + 5.0 * (TAU * 8.0 * t).sin()).sin();
-            let wobble = 0.65 + 0.35 * (TAU * 16.0 * t).sin();
-            0.45 * tone * wobble + 1.4 * hiss[i]
+            // Whole cycles in 0.5 s, including the slow modulation.
+            let tone = (TAU * 1072.0 * t + 5.0 * (TAU * 8.0 * t).sin()).sin();
+            let overtone = (TAU * 2186.0 * t + 2.0 * (TAU * 6.0 * t).sin()).sin();
+            let chatter = 0.80 + 0.14 * (TAU * 12.0 * t).sin();
+            (0.25 * tone + 0.085 * overtone + 0.94 * grit[i]) * chatter + 0.63 * hiss[i]
         })
         .collect()
 }
@@ -569,6 +688,7 @@ enum Osc {
     Square(f32),
     Tri,
     Saw,
+    Pluck,
 }
 
 /// A loop of `beats` beats; notes that ring past the end wrap to the start.
@@ -626,6 +746,11 @@ impl Song {
                 }
                 Osc::Tri => 1.0 - 4.0 * (ph - 0.5).abs(),
                 Osc::Saw => 2.0 * ph - 1.0,
+                Osc::Pluck => {
+                    let phase = TAU * ph;
+                    let shimmer = ((2.0 * phase).sin() * 0.28 + (3.0 * phase + 0.34).sin() * 0.18) * (-t * 11.0).exp();
+                    (0.67 * phase.sin() + shimmer) * (0.45 + 0.55 * (-t * 5.0).exp())
+                }
             };
             self.put(start, k, v * env * amp);
         }
@@ -737,7 +862,7 @@ pub fn lobby_song() -> Vec<f32> {
     s.finish()
 }
 
-/// Race: 8 driving bars of A minor at 150 BPM (12.8 s).
+/// Race: 16 bars of A minor at 150 BPM, with a breakdown before the second hook.
 pub fn race_song() -> Vec<f32> {
     const BASS: [f32; 8] = [45.0, 41.0, 48.0, 43.0, 45.0, 41.0, 43.0, 40.0];
     const ARP: [[f32; 4]; 8] = [
@@ -774,30 +899,47 @@ pub fn race_song() -> Vec<f32> {
         (3.0, 2.0, 74.0, 1.0),
         (3.0, 3.0, 83.0, 1.0),
     ];
-    let mut s = Song::new(150.0, 32, 0x1357_9BDF);
-    for bar in 0..8 {
+    let mut s = Song::new(150.0, 64, 0x1357_9BDF);
+    for bar in 0..16 {
+        let chord = bar % BASS.len();
         let b0 = bar as f32 * 4.0;
+        let breakdown = (4..8).contains(&bar);
         for e in 0..8 {
-            let midi = BASS[bar] + if e % 2 == 1 { 12.0 } else { 0.0 };
-            s.note(b0 + e as f32 * 0.5, 0.42, midi, 0.30, Osc::Tri);
-            s.note(b0 + e as f32 * 0.5, 0.30, midi, 0.05, Osc::Saw);
+            let midi = BASS[chord] + if e % 2 == 1 { 12.0 } else { 0.0 };
+            let amp = if e % 2 == 0 { 0.36 } else { 0.23 };
+            s.note(b0 + e as f32 * 0.5, 0.42, midi, amp, Osc::Tri);
+            s.note(b0 + e as f32 * 0.5, 0.27, midi, amp * 0.14, Osc::Saw);
         }
         if bar >= 4 {
             for k in 0..16 {
-                s.note(b0 + k as f32 * 0.25, 0.22, ARP[bar][k % 4], 0.07, Osc::Square(0.25));
+                let amp = if k % 4 == 2 { 0.10 } else { 0.060 };
+                s.note(b0 + k as f32 * 0.25, 0.22, ARP[chord][k % 4], amp, Osc::Pluck);
             }
         }
         for q in 0..4 {
-            s.kick(b0 + q as f32, 0.6);
+            if !breakdown || q % 2 == 0 {
+                s.kick(b0 + q as f32, if q % 2 == 0 { 0.63 } else { 0.52 });
+            }
+        }
+        if bar % 4 == 3 {
+            s.kick(b0 + 3.5, 0.35);
         }
         s.snare(b0 + 1.0, 0.42);
-        s.snare(b0 + 3.0, 0.42);
+        s.snare(b0 + 3.0, 0.38);
+        s.snare(b0 + 2.75, 0.09);
         for k in 0..16 {
-            s.hat(b0 + k as f32 * 0.25, if k % 2 == 0 { 0.08 } else { 0.045 });
+            let levels = [0.053, 0.027, 0.099, 0.039];
+            s.hat(
+                b0 + k as f32 * 0.25 + if k % 2 == 1 { 0.028 } else { 0.0 },
+                levels[k % 4],
+            );
         }
     }
     for &(bar, beat, midi, len) in MELODY {
-        s.note(bar * 4.0 + beat, len, midi, 0.12, Osc::Square(0.25));
+        let start = bar * 4.0 + beat;
+        s.note(start, len, midi, 0.28, Osc::Pluck);
+        s.note(start + 32.0, len, midi, 0.22, Osc::Pluck);
+        s.note(start + 32.0 + 0.75, len.min(0.55), midi - 12.0, 0.08, Osc::Pluck);
     }
     s.finish()
 }
@@ -832,7 +974,7 @@ mod tests {
         assert!((lobby.len() as f32 / RATE as f32 - 32.0 * 60.0 / 116.0).abs() < 0.01);
         assert_seamless("lobby", &lobby);
         let race = race_song();
-        assert!((race.len() as f32 / RATE as f32 - 12.8).abs() < 0.01);
+        assert!((race.len() as f32 / RATE as f32 - 25.6).abs() < 0.01);
         assert_seamless("race", &race);
     }
 
@@ -849,5 +991,27 @@ mod tests {
         assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), RATE);
         assert_eq!(&wav[36..40], b"data");
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 8);
+    }
+
+    #[test]
+    fn short_race_cues_have_clean_edges_and_headroom() {
+        for cue in [
+            RaceCue::Mini,
+            RaceCue::Double,
+            RaceCue::Nitro,
+            RaceCue::Bite,
+            RaceCue::Cut,
+            RaceCue::Scrape,
+            RaceCue::Impact,
+            RaceCue::Contact,
+        ] {
+            let pcm = cue.pcm();
+            let peak = pcm.iter().copied().map(i16::abs).max().unwrap();
+            assert_eq!((pcm[0], pcm[pcm.len() - 1]), (0, 0), "{cue:?}");
+            assert!((7000..18000).contains(&peak), "{cue:?}: peak {peak}");
+        }
+        let impact = RaceCue::Impact.pcm();
+        let contact = RaceCue::Contact.pcm();
+        assert!(impact.len() > contact.len() * 2);
     }
 }

@@ -7,8 +7,14 @@ export CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten="$EMSDK/upstream/emscripte
 export BINDGEN_EXTRA_CLANG_ARGS_wasm32_unknown_emscripten="--sysroot=$sysroot"
 export EMCC_CFLAGS="-sUSE_GLFW=3"
 mkdir -p dist/web
-device_input=$(cargo metadata --locked --format-version=1 --filter-platform "$target" | "${PYTHON:-python3}" -c \
-  'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gizlet-device-input"))')
+device_input=$(cargo metadata --locked --format-version=1 --filter-platform "$target" | "${PYTHON:-python3}" -c '
+import json, sys
+metadata = json.load(sys.stdin)
+graph = metadata["resolve"]
+root = next(node for node in graph["nodes"] if node["id"] == graph["root"])
+dependency = next(dep["pkg"] for dep in root["deps"] if dep["name"] == "gizlet_device_input")
+print(next(pkg["manifest_path"] for pkg in metadata["packages"] if pkg["id"] == dependency))
+')
 device_input=$(dirname "$device_input")
 cargo rustc --release --locked --target "$target" --bin citycart -- \
   -C link-arg=--js-library -C "link-arg=$PWD/web/saves.js" \

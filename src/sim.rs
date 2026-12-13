@@ -10,6 +10,7 @@ use crate::track::TrackGeom;
 use std::collections::VecDeque;
 
 pub const SIM_DT: f32 = 1.0 / 120.0;
+const STREET_LAUNCH_WINDOW: f32 = 0.24;
 const DRIFT_ENTRY_BUFFER: f32 = 0.12;
 const DRIFT_RELEASE_TIME: f32 = 0.16;
 const DRIFT_COUNTER_TIME: f32 = 0.10;
@@ -191,11 +192,15 @@ pub enum AiStyle {
 pub enum SfxEvent {
     CountdownBeep,
     CountdownGo,
+    DriftBite,
+    DriftCut,
     MiniBoost,
     DoubleBoost,
     NitroFire,
     CoinPickup,
     GatePass,
+    KartContact,
+    WallImpact,
     WallScrape,
     ClunkerCough,
     PitComplete,
@@ -216,6 +221,7 @@ pub struct Particle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticleKind {
     Spark,
+    ContactSpark,
     DriftSmoke,
     ClunkerSmoke,
     NitroFlame,
@@ -757,6 +763,9 @@ pub struct RaceSession {
     pub applied_to_save: bool,
     pub cam_shake: f32,
     pub fov_kick: f32,
+    contact_cooldown: f32,
+    lap_started_s: Option<f32>,
+    pub best_lap_ms: Option<u32>,
     /// Licence tier (0 Rookie … 4 PRO): how strong the rivals are.
     pub ai_tier: usize,
 }
@@ -904,6 +913,9 @@ impl RaceSession {
             applied_to_save: false,
             cam_shake: 0.0,
             fov_kick: 0.0,
+            contact_cooldown: 0.0,
+            lap_started_s: None,
+            best_lap_ms: None,
             ai_tier,
         }
     }
@@ -1003,6 +1015,31 @@ impl RaceSession {
             // Aim slightly toward upcoming apex
             let turn = target_seg.right.dot(far_seg.fwd);
             target_lat = (turn * 10.0).clamp(-target_seg.half_width * 0.45, target_seg.half_width * 0.45);
+            if idx > 0 && self.effective_mode() == RaceMode::StreetRace {
+                let lane = match r.style {
+                    AiStyle::Smooth => -1.9,
+                    AiStyle::Aggressive => 1.8,
+                    _ => 0.7,
+                };
+                target_lat += lane * (1.0 - turn.abs() * 2.0).clamp(0.15, 1.0);
+                let limit = target_seg.half_width - 2.0;
+                let ahead = self.racers.iter().filter(|other| {
+                    let gap = other.total_progress - r.total_progress;
+                    !other.eliminated && !other.finished && other.style != AiStyle::Ghost
+                        && (0.0..16.0).contains(&gap) && gap > 0.0
+                        && (other.lateral - r.lateral).abs() < 3.4
+                        && r.speed > other.speed + 0.8
+                }).min_by(|a, b| a.total_progress.total_cmp(&b.total_progress));
+                if let Some(other) = ahead {
+                    let lane_delta = target_lat - other.lateral;
+                    let side = if lane_delta.abs() > 0.35 { lane_delta.signum() } else { lane.signum() };
+                    let pass_lane = other.lateral + side * 3.5;
+                    let pass_lane = if pass_lane.abs() > limit { other.lateral - side * 3.5 } else { pass_lane };
+                    let overlap = ((16.0 - (other.total_progress - r.total_progress)) / 10.0).min(1.0);
+                    target_lat += (pass_lane - target_lat) * overlap * 0.82;
+                }
+                target_lat = target_lat.clamp(-limit, limit);
+            }
         }
 
         let target_pos = target_seg.pos + target_seg.right * target_lat;
@@ -1025,11 +1062,13 @@ impl RaceSession {
             sharp_turn && !r.prev_drift
         };
         // Tap throttle off for 1 tick when mini-window opens so autopilot chains real PopKart mini-boosts!
-        let throttle = if r.mini_window > 0.25 && r.prev_throttle {
-            false
-        } else {
-            true
+        let reaction_time = match (self.effective_mode(), r.style) {
+            (RaceMode::StreetRace, AiStyle::Aggressive) => 0.08,
+            (RaceMode::StreetRace, AiStyle::Blocker) => 0.18,
+            (RaceMode::StreetRace, AiStyle::Smooth) => 0.27,
+            _ => 0.0,
         };
+        let throttle = self.race_time_s >= reaction_time && !(r.mini_window > 0.25 && r.prev_throttle);
         let nitro = r.nitro_bottles > 0 && r.nitro_active_t <= 0.0 && err.abs() < 0.22 && r.speed > 28.0;
         let drs = r.drs_available;
         RaceInput {
@@ -1051,6 +1090,7 @@ impl RaceSession {
         }
         self.tick = self.tick.wrapping_add(1);
         self.cam_shake = (self.cam_shake - SIM_DT * 2.8).max(0.0);
+        self.contact_cooldown = (self.contact_cooldown - SIM_DT).max(0.0);
         if let Some((_, _, _, ref mut t)) = self.split {
             *t -= SIM_DT;
             if *t <= 0.0 {
@@ -1072,8 +1112,16 @@ impl RaceSession {
                 self.last_beep_sec = sec;
                 self.sfx_queue.push_back(SfxEvent::CountdownBeep);
             }
-            if player_input.throttle && self.countdown_t < 0.35 {
-                self.racers[0].launch_armed = true;
+            let p = &mut self.racers[0];
+            if self.mode == RaceMode::StreetRace {
+                if !player_input.throttle {
+                    p.launch_armed = false;
+                } else if !p.prev_throttle && self.countdown_t < STREET_LAUNCH_WINDOW {
+                    p.launch_armed = true;
+                }
+                p.prev_throttle = player_input.throttle;
+            } else if player_input.throttle && self.countdown_t < 0.35 {
+                p.launch_armed = true;
             }
             if self.countdown_t <= 0.0 {
                 self.sfx_queue.push_back(SfxEvent::CountdownGo);
@@ -1116,29 +1164,7 @@ impl RaceSession {
             self.step_racer(i, inputs[i], &snapshot, eff_mode);
         }
 
-        // Soft kart-to-kart bump resolution (skip Ghost)
-        for i in 0..n_racers {
-            if self.racers[i].style == AiStyle::Ghost || self.racers[i].eliminated {
-                continue;
-            }
-            for j in (i + 1)..n_racers {
-                if self.racers[j].style == AiStyle::Ghost || self.racers[j].eliminated {
-                    continue;
-                }
-                let d = self.racers[j].pos - self.racers[i].pos;
-                let dist_sq = d.x * d.x + d.z * d.z;
-                let min_d = 1.65;
-                if dist_sq > 1e-4 && dist_sq < min_d * min_d {
-                    let dist = dist_sq.sqrt();
-                    let push = v3(d.x / dist, 0.0, d.z / dist) * ((min_d - dist) * 0.5);
-                    self.racers[i].pos = self.racers[i].pos - push;
-                    self.racers[j].pos = self.racers[j].pos + push;
-                    if i == 0 {
-                        self.cam_shake = self.cam_shake.max(0.25);
-                    }
-                }
-            }
-        }
+        self.resolve_kart_contacts();
 
         // Coin collection (player only)
         let p_pos = self.racers[0].pos;
@@ -1177,6 +1203,68 @@ impl RaceSession {
         self.fov_kick += (target_fov - self.fov_kick) * (SIM_DT * 9.0);
     }
 
+    fn resolve_kart_contacts(&mut self) {
+        let n_racers = self.racers.len();
+        for i in 0..n_racers {
+            if self.racers[i].style == AiStyle::Ghost || self.racers[i].eliminated || self.racers[i].finished {
+                continue;
+            }
+            for j in (i + 1)..n_racers {
+                if self.racers[j].style == AiStyle::Ghost || self.racers[j].eliminated || self.racers[j].finished {
+                    continue;
+                }
+                let (left, right) = self.racers.split_at_mut(j);
+                let a = &mut left[i];
+                let b = &mut right[0];
+                let delta = b.pos - a.pos;
+                let dist_sq = delta.x * delta.x + delta.z * delta.z;
+                const WIDTH: f32 = 1.65;
+                if dist_sq >= WIDTH * WIDTH || delta.y.abs() > 1.0 {
+                    continue;
+                }
+                let dist = dist_sq.sqrt();
+                let normal = if dist > 1e-3 { v3(delta.x / dist, 0.0, delta.z / dist) } else {
+                    v3(a.heading.cos(), 0.0, -a.heading.sin())
+                };
+                let push = normal * ((WIDTH - dist) * 0.5);
+                a.pos = a.pos - push;
+                b.pos = b.pos + push;
+                let closing = (a.vel - b.vel).dot(normal).max(0.0);
+                let impulse = (closing * 0.16).min(4.5);
+                let a_forward = v3(a.heading.sin(), 0.0, a.heading.cos());
+                let b_forward = v3(b.heading.sin(), 0.0, b.heading.cos());
+                a.speed -= impulse * a_forward.dot(normal);
+                b.speed += impulse * b_forward.dot(normal);
+
+                if i == 0 && self.contact_cooldown == 0.0 && (closing > 1.0 || a.speed > 18.0 && dist < 1.50) {
+                    let point = (a.pos + b.pos) * 0.5;
+                    self.contact_cooldown = 0.18;
+                    self.cam_shake = self.cam_shake.max((0.10 + closing * 0.018).min(0.36));
+                    self.sfx_queue.push_back(SfxEvent::KartContact);
+                    self.spawn_contact_sparks(point, normal);
+                }
+            }
+        }
+    }
+
+    fn spawn_contact_sparks(&mut self, point: V3, normal: V3) {
+        let tangent = normal.cross(V3::UP);
+        for k in 0..3 {
+            if self.particles.len() >= 110 {
+                break;
+            }
+            let f = k as f32;
+            self.particles.push(Particle {
+                pos: point + v3(0.0, 0.26, 0.0),
+                vel: normal * (-2.0 - f) + tangent * (f - 1.0) * 5.0 + v3(0.0, 0.9 + f, 0.0),
+                life: 0.18,
+                max_life: 0.18,
+                size: 0.15,
+                kind: ParticleKind::ContactSpark,
+            });
+        }
+    }
+
     fn step_racer(
         &mut self,
         idx: usize,
@@ -1191,7 +1279,8 @@ impl RaceSession {
 
         // 1. Check launch boost window right after GO!
         if !self.racers[idx].launch_checked {
-            if self.race_time_s <= 0.35
+            let launch_window = if eff_mode == RaceMode::StreetRace { STREET_LAUNCH_WINDOW } else { 0.35 };
+            if self.race_time_s <= launch_window
                 && (inp.throttle && (!self.racers[idx].prev_throttle || self.racers[idx].launch_armed))
             {
                 self.racers[idx].launch_checked = true;
@@ -1203,7 +1292,7 @@ impl RaceSession {
                     self.sfx_queue.push_back(SfxEvent::DoubleBoost);
                     self.cam_shake = 0.35;
                 }
-            } else if self.race_time_s > 0.35 {
+            } else if self.race_time_s > launch_window {
                 self.racers[idx].launch_checked = true;
             }
         }
@@ -1320,7 +1409,16 @@ impl RaceSession {
             }
         }
 
+        let was_drifting = self.racers[idx].drifting;
+        let cut_count = self.racers[idx].cut_count;
         self.racers[idx].update_drift(inp, class_top);
+        if is_player {
+            if self.racers[idx].cut_count > cut_count {
+                self.sfx_queue.push_back(SfxEvent::DriftCut);
+            } else if !was_drifting && self.racers[idx].drifting {
+                self.sfx_queue.push_back(SfxEvent::DriftBite);
+            }
+        }
 
         // Fire Mini-Boost or Double-Boost on throttle tap (or auto-assist in Novice mode)
         let fire_tap = throttle_edge
@@ -1452,9 +1550,13 @@ impl RaceSession {
                     wrap_angle(self.racers[idx].heading + self.racers[idx].slip_angle);
                 self.racers[idx].wall_sliding = true;
                 self.racers[idx].wall_slide_count += 1;
-                if is_player && self.tick % 24 == 0 {
+                if is_player && (!was_wall_sliding || self.tick % 24 == 0) {
                     self.racers[idx].trigger_tech(Technique::WallSlide);
-                    self.sfx_queue.push_back(SfxEvent::WallScrape);
+                    if self.contact_cooldown == 0.0 {
+                        self.contact_cooldown = 0.18;
+                        self.sfx_queue.push_back(SfxEvent::WallScrape);
+                        self.spawn_contact_sparks(self.racers[idx].pos - seg.right * inward.signum(), seg.right * -inward.signum());
+                    }
                 }
             } else {
                 // Hard wall bounce (never traps speed at 0)
@@ -1463,7 +1565,11 @@ impl RaceSession {
                 self.racers[idx].water_level = (self.racers[idx].water_level - 0.16).max(0.0);
                 if is_player {
                     self.cam_shake = self.cam_shake.max(0.50);
-                    self.sfx_queue.push_back(SfxEvent::WallScrape);
+                    if self.contact_cooldown == 0.0 {
+                        self.contact_cooldown = 0.18;
+                        self.sfx_queue.push_back(SfxEvent::WallImpact);
+                        self.spawn_contact_sparks(self.racers[idx].pos - seg.right * inward.signum(), seg.right * -inward.signum());
+                    }
                 }
             }
         }
@@ -1498,6 +1604,16 @@ impl RaceSession {
         // Detect forward finish-line crossing (s wraps from near total_len to near 0)
         let finished_lap = prev_s > track_len * 0.78 && cur_s < track_len * 0.22;
         let reversed_over_line = prev_s < track_len * 0.22 && cur_s > track_len * 0.78;
+        if is_player && eff_mode == RaceMode::StreetRace {
+            if reversed_over_line || inp.reset {
+                self.lap_started_s = None;
+            } else if finished_lap {
+                if let Some(started) = self.lap_started_s.replace(self.race_time_s) {
+                    let elapsed = ((self.race_time_s - started) * 1000.0).round() as u32;
+                    self.best_lap_ms = Some(self.best_lap_ms.map_or(elapsed, |best| best.min(elapsed)));
+                }
+            }
+        }
         if is_player && !matches!(self.effective_mode(), RaceMode::DriftLab | RaceMode::CheckpointRush) {
             self.track_sectors(prev_s, cur_s, track_len, finished_lap);
         }
@@ -2028,6 +2144,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn street_launch_rewards_reacting_to_the_lights() {
+        let reg = Registry::load().unwrap();
+        let save = SaveData::fresh(&reg);
+        let gas = RaceInput { throttle: true, ..Default::default() };
+        let run = |press_at: f32| {
+            let mut race = RaceSession::new(&reg, &save, RaceMode::StreetRace, "shanghai_bund", None, None);
+            while race.countdown_t > 0.0 {
+                let input = if race.countdown_t <= press_at { gas } else { RaceInput::default() };
+                race.step(input, &reg);
+            }
+            race.step(gas, &reg);
+            race.player().mini_boost_t
+        };
+        assert_eq!(run(3.0), 0.0, "holding gas from the start of the countdown skips the launch bonus");
+        assert!(run(0.10) > 0.7, "a press just before green lands a boost");
+        assert!(run(0.0) > 0.7, "a press on green lands a boost");
+    }
+
+    #[test]
+    fn a_kart_contact_trades_momentum_and_does_not_repeat_the_feedback() {
+        let reg = Registry::load().unwrap();
+        let save = SaveData::fresh(&reg);
+        let mut race = RaceSession::new(&reg, &save, RaceMode::StreetRace, "shanghai_bund", None, None);
+        let p = race.racers[0].pos;
+        race.racers[0].heading = 0.0;
+        race.racers[0].speed = 32.0;
+        race.racers[0].vel = v3(0.0, 0.0, 32.0);
+        race.racers[1].heading = 0.0;
+        race.racers[1].speed = 20.0;
+        race.racers[1].vel = v3(0.0, 0.0, 20.0);
+        race.racers[1].pos = p + v3(0.0, 0.0, 1.2);
+        race.resolve_kart_contacts();
+        assert!((27.5..32.0).contains(&race.racers[0].speed));
+        assert!(race.racers[1].speed > 20.0);
+        assert!(race.particles.iter().any(|p| p.kind == ParticleKind::ContactSpark));
+        race.racers[1].pos = race.racers[0].pos + v3(0.0, 0.0, 1.2);
+        race.resolve_kart_contacts();
+        let contacts = race.sfx_queue.iter().filter(|&&event| event == SfxEvent::KartContact).count();
+        assert_eq!(contacts, 1);
+    }
+
+    #[test]
     fn popkart_drift_mini_double_cut_and_drag_states_work() {
         let reg = Registry::load().unwrap();
         let mut save = SaveData::fresh(&reg);
@@ -2338,6 +2496,7 @@ mod tests {
         assert_eq!(out.total_racers, 4);
         assert!((1..=4).contains(&out.place));
         assert!(out.coins_earned >= 100);
+        assert!(sim.best_lap_ms.is_some_and(|time| time > 1_000 && time < out.time_ms));
     }
 
     #[test]

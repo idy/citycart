@@ -1,4 +1,4 @@
-//! Gizlet handheld/web/desktop controls via `gizlet-device-input v2.0.0`,
+//! Gizlet handheld/web/desktop controls via gizlet-device-input,
 //! with PopKart keyboard shortcuts (`Shift` drift, `Ctrl` nitro, `R` reset).
 //! Handheld racing layout (TBD §01): A/R2 gas, R1/B drift, L1/X nitro, Y/L2
 //! brake, Select tap = reset onto the line, Select hold = restart.
@@ -115,6 +115,16 @@ impl Controls {
 
         let frame = self.input.read(read_time);
         self.apply_frame(&frame, dt);
+    }
+
+    pub fn rumble(&mut self, strong: f32, weak: f32, duration_ms: u32) {
+        if self.input.capabilities().rumble {
+            self.input.rumble(strong, weak, duration_ms);
+        }
+    }
+
+    pub fn stop_rumble(&mut self) {
+        self.input.stop_rumble();
     }
 
     fn apply_frame(&mut self, frame: &Frame, dt: f32) {

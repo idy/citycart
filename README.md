@@ -8,10 +8,10 @@ PopKart-style 3D arcade street drift kart racer built in Rust + raylib for **Giz
 
 - **120 Hz Deterministic PopKart Drift Physics**: Drift initiation, counter-steer Mini-Boost, chained Double-Boost, Cut-Drift (断位漂移), N2O Drag-Drift (拖漂), Wall Slide (贴弯滑墙), Drafting slipstream, and deterministic Ghost replay.
 - **Seven Race Modes**: Street Race (Quick Race: 4 karts, 3 laps, you start last against three AI rivals), Drift Lab (6 technique cards + live telemetry), Time Attack (Bronze/Silver/Gold/PB Ghost), Checkpoint Rush (Hot Gate combos), Knockout Elimination (4-kart 3-lap), City F1 GP (Q1 Qualifying + 4-lap Race + 2.5s Pit Stop + dual DRS), and World Tour Tournament.
-- **AI Rivals**: KAI (smooth), MAX (aggressive) and LEO (blocker) with name tags and live places; their karts and pace grow with your license, with a capped (≤ 5 %) catch-up only beyond 180 m. The HUD shows gaps ahead and behind, overtakes and the final lap.
-- **Procedural Audio**: speed-pitched engine, drift squeal, the nearest rival's engine, and looping lobby and race music, all synthesized at startup.
-- **Data-Driven 5-Registry Asset Architecture**: `assets/vehicles/`, `assets/parts/`, `assets/buildings/`, `assets/tracks/`, plus `scripts/check_assets.py` validation. Add new karts, upgrade sockets, building kits, or city circuits without modifying core Rust code.
-- **High-Craft Seed Assets**: Blender-sculpted `OFO-199` and `TOFU-86` karts (hero + handheld lite `.glb`), 8 modular upgrade socket parts, stylized driver, 9 shared-palette Shanghai Bund building/prop blocks (statically chunk-batched for R36MAX2 60 FPS), and 2 playable circuits (`drift_lab` + `shanghai_bund`).
+- **AI Rivals**: KAI (smooth), MAX (aggressive) and LEO (blocker) pick different lines in Street Race, move out to pass, and lose or trade speed on contact. Their karts and pace grow with your license, with a capped (≤ 5 %) catch-up only beyond 180 m. The HUD shows gaps ahead and behind, overtakes and the final lap.
+- **Race Feedback**: speed- and throttle-driven engine loops, tire slip, distinct impact and boost cues, and original lobby and race music synthesized at startup. Controllers with rumble support give short pulses on slides, boosts and contact. Vibration can be switched off in the pause menu.
+- **Data-Driven Assets**: `assets/vehicles/`, `assets/parts/`, `assets/buildings/`, `assets/tracks/`, plus `scripts/check_assets.py` validation. Add new karts, upgrade sockets, building kits, or city circuits without modifying core Rust code.
+- **3D Karts and Tracks**: Blender-built `OFO-199` and `TOFU-86` karts with separate handheld and rival meshes, 8 upgrade parts, a helmeted driver, and two playable circuits (`drift_lab` and `shanghai_bund`).
 - **Garage Economy & License Ladder**: 4-slot Lv.1→4 upgrades, 7 paint & 5 flame shader colors, full-power mileage with sudden Clunker breakdown state (still drivable/collectible, or scrap-for-coins with last-car anti-deadlock), and 5-tier License progression (`Rookie → L3 → L2 → L1 → PRO`).
 
 ## Controls
@@ -32,6 +32,8 @@ PopKart-style 3D arcade street drift kart racer built in Rust + raylib for **Giz
 DRS opens by itself in a DRS zone when you are within 1.0 s of the car ahead.
 
 Turn in and tap Drift for a short slide, or hold it to extend the slide. Counter-steer to open the turn and straighten the kart. For a cut drift, release Drift and tap it again while counter-steering. After a sustained slide, let go of gas and tap it again for a mini-boost.
+
+In Street Race, press the gas as the lights turn green for a launch boost.
 
 ## Development
 

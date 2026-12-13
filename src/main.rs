@@ -9,7 +9,7 @@
 //! - `CITYCART_WINDOW=WxH`: desktop window size (default 1024x768).
 //! - `CITYCART_MUTE=1`: disable audio.
 //! - `CITYCART_AUTOPILOT=1`: AI drives the player kart.
-//! - `CITYCART_CAPTURE=FILE.png` + `CITYCART_SCENE=title|modes|race|garage|style|dealer|rush|f1|license|pause|result|stamp`:
+//! - `CITYCART_CAPTURE=FILE.png` + `CITYCART_SCENE=title|modes|grid|race|garage|style|dealer|rush|f1|license|pause|result|stamp`:
 //!   render one deterministic hidden-window frame to PNG and exit.
 //! - `CITYCART_PROFILE_FRAMES=N`: benchmark N autopilot race frames and print 3D stats.
 
@@ -135,6 +135,10 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
             app.screen = Screen::Title;
             app.orbit_yaw = 0.58;
             app.title_sel = 0;
+        }
+        "grid" => {
+            app.start_race(RaceMode::StreetRace, "shanghai_bund", None, None);
+            return 4;
         }
         "race" => {
             // Showcase TOFU-86 mid-drift with sparks & boost on sunlit Shanghai Bund!
@@ -449,11 +453,12 @@ fn main() {
 
         let focused = KMS || hidden || window_in_front();
         if !focused && app.screen == Screen::Race && app.pause_sel.is_none() {
+            controls.stop_rumble();
             app.pause_sel = Some(0);
         }
 
         if capture.is_none() || frames_left.is_some_and(|n| n > 1) {
-            app.update(dt, &controls);
+            app.update(dt, &mut controls);
         }
 
         #[cfg(target_os = "emscripten")]

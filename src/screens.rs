@@ -13,7 +13,7 @@ use crate::input::{Button, Controls};
 use crate::m3::{parse_hex_color, rgb, rgba, V3};
 use crate::registry::Registry;
 use crate::render3d::{Renderer3D, ShowCam};
-use crate::sim::{format_time_ms, AiStyle, F1Phase, RaceSession, Technique, TourState, LICENSE_EXAMS, SIM_DT};
+use crate::sim::{format_time_ms, AiStyle, F1Phase, RaceSession, SfxEvent, Technique, TourState, LICENSE_EXAMS, SIM_DT};
 use crate::track::TrackGeom;
 use crate::ui::{self, pal, Align, Icon, Plate};
 use raylib_sys::{self as ffi, Color, Vector2};
@@ -65,6 +65,20 @@ pub struct HudMsg {
 const WIPE_S: f32 = 0.56;
 const STAMP_T: f32 = 0.95;
 const LOBBY_TILES: usize = 5;
+const PAUSE_ITEMS: usize = 7;
+
+fn race_rumble(event: SfxEvent) -> Option<(f32, f32, u32)> {
+    Some(match event {
+        SfxEvent::DriftBite => (0.03, 0.18, 38),
+        SfxEvent::DriftCut => (0.10, 0.25, 38),
+        SfxEvent::MiniBoost => (0.17, 0.26, 52),
+        SfxEvent::DoubleBoost => (0.31, 0.32, 68),
+        SfxEvent::NitroFire => (0.40, 0.35, 100),
+        SfxEvent::KartContact => (0.21, 0.34, 44),
+        SfxEvent::WallImpact => (0.54, 0.40, 86),
+        _ => return None,
+    })
+}
 
 pub struct App {
     pub reg: Registry,
@@ -102,7 +116,6 @@ pub struct App {
     pub hud_cur: Option<(HudMsg, f32)>,
     seen_tech: Option<(Technique, f32)>,
     seen_banner: String,
-    seen_countdown: bool,
     /// Place shown in the HUD; it changes only after holding for 0.35 s.
     place_shown: usize,
     place_cand: usize,
@@ -233,7 +246,6 @@ impl App {
             hud_cur: None,
             seen_tech: None,
             seen_banner: String::new(),
-            seen_countdown: false,
             place_shown: 0,
             place_cand: 0,
             place_cand_t: 0.0,
@@ -275,7 +287,6 @@ impl App {
         self.hud_cur = None;
         self.seen_tech = None;
         self.seen_banner.clear();
-        self.seen_countdown = false;
         self.place_shown = 0;
         self.place_cand = 0;
         self.place_cand_t = 0.0;
@@ -356,7 +367,7 @@ impl App {
         self.moved();
     }
 
-    pub fn update(&mut self, dt: f32, c: &Controls) {
+    pub fn update(&mut self, dt: f32, c: &mut Controls) {
         self.time_s += dt;
         self.screen_t += dt;
         self.focus_t += dt;
@@ -727,21 +738,21 @@ impl App {
         }
     }
 
-    fn update_race(&mut self, dt: f32, c: &Controls) {
+    fn update_race(&mut self, dt: f32, c: &mut Controls) {
         if c.pressed(Button::Start) {
             self.audio.ui(Ui::Ok);
             self.pause_sel = if self.pause_sel.is_some() { None } else { Some(0) };
+            c.stop_rumble();
             self.focus_t = 0.0;
             return;
         }
         if let Some(sel) = self.pause_sel {
-            const N: usize = 6;
             if c.nav(Button::Up) {
-                self.pause_sel = Some((sel + N - 1) % N);
+                self.pause_sel = Some((sel + PAUSE_ITEMS - 1) % PAUSE_ITEMS);
                 self.moved();
             }
             if c.nav(Button::Down) {
-                self.pause_sel = Some((sel + 1) % N);
+                self.pause_sel = Some((sel + 1) % PAUSE_ITEMS);
                 self.moved();
             }
             if c.pressed(Button::B) {
@@ -766,7 +777,12 @@ impl App {
                         self.save.persist();
                         self.audio.set_music_on(self.save.music_on);
                     }
-                    4 => self.save.toggle_lang(),
+                    4 => {
+                        self.save.rumble_on = !self.save.rumble_on;
+                        self.save.persist();
+                        c.stop_rumble();
+                    }
+                    5 => self.save.toggle_lang(),
                     _ => self.go_screen(Screen::Title),
                 }
             }
@@ -774,6 +790,7 @@ impl App {
         }
         if c.select_long() {
             self.audio.ui(Ui::Ok);
+            c.stop_rumble();
             self.restart_race();
             return;
         }
@@ -796,21 +813,21 @@ impl App {
             self.sim_accum -= SIM_DT;
             steps += 1;
         }
+        let mut rumble: Option<(f32, f32, u32)> = None;
         while let Some(ev) = sim.sfx_queue.pop_front() {
             self.audio.play(ev);
-        }
-
-        // Feed the one-at-a-time message queue.
-        if sim.countdown_t <= 0.0 && !self.seen_countdown {
-            self.seen_countdown = true;
-            if sim.race_time_s < 0.5 {
-                self.hud_queue.push_back(HudMsg {
-                    text: "GO!".into(),
-                    color: pal::EMERALD,
-                    big: true,
-                });
+            if let Some(pulse) = race_rumble(ev) {
+                if rumble.is_none_or(|previous| pulse.0 + pulse.1 > previous.0 + previous.1) {
+                    rumble = Some(pulse);
+                }
             }
         }
+        if self.save.rumble_on && !self.autopilot {
+            if let Some((strong, weak, ms)) = rumble {
+                c.rumble(strong, weak, ms);
+            }
+        }
+
         let p = sim.player();
         match p.last_tech {
             Some((tech, t)) => {
@@ -823,14 +840,22 @@ impl App {
                     || self.hud_queue.back().is_some_and(|m| m.text == label);
                 if fresh && !repeat && tech != Technique::Drift {
                     let color = match tech {
-                        Technique::Drs => pal::CYAN,
+                        Technique::Nitro | Technique::DragDrift | Technique::Drs => pal::CYAN,
+                        Technique::WallSlide => pal::CORAL,
                         _ => pal::GOLD,
                     };
-                    self.hud_queue.push_back(HudMsg {
+                    let message = HudMsg {
                         text: tech.label(zh).to_string(),
                         color,
                         big: true,
-                    });
+                    };
+                    if matches!(tech, Technique::MiniBoost | Technique::DoubleBoost | Technique::CutDrift
+                        | Technique::LaunchBoost | Technique::Nitro | Technique::DragDrift)
+                    {
+                        self.hud_cur = Some((message, 0.0));
+                    } else {
+                        self.hud_queue.push_back(message);
+                    }
                 }
                 self.seen_tech = Some((tech, t));
             }
@@ -940,6 +965,7 @@ impl App {
         }
 
         if sim.outcome.is_some() {
+            c.stop_rumble();
             sim.apply_outcome_to_save(&mut self.save);
             self.result_sel = 0;
             self.set_screen(Screen::Result);
@@ -1038,13 +1064,13 @@ impl App {
     }
 
     pub fn sky_colors(&self) -> (Color, Color) {
-        if let Some(sim) = &self.sim {
+        if let (Screen::Race | Screen::Result, Some(sim)) = (self.screen, &self.sim) {
             (
                 parse_hex_color(&sim.track_def.sky_top),
                 parse_hex_color(&sim.track_def.sky_horizon),
             )
         } else {
-            (rgb(0x1677D2), rgb(0xBAE6FD))
+            (rgb(0x4488BF), rgb(0xF5D8BB))
         }
     }
 
@@ -1299,22 +1325,27 @@ impl App {
         for (i, (x, y, w, h, fill, title, sub, icon)) in tiles.iter().enumerate() {
             let sel = i == self.title_sel;
             self.slide_in(0.08 + i as f32 * 0.06, -460.0, 0.0, || {
+                let big = i == 0;
+                let tile_fill = if big || sel { *fill } else { rgb(0x233B59) };
                 let (px, py, pw, ph) = ui::plate(
                     *x,
                     *y,
                     *w,
                     *h,
-                    Plate::new(*fill).focus(self.focus(sel)).dim(!sel),
+                    Plate::new(tile_fill).focus(self.focus(sel)).dim(!sel && big),
                     self.time_s,
                 );
+                if !big && !sel {
+                    let accent = ui::with_alpha(*fill, 0.86);
+                    ui::slant(px + 7.0, py + 11.0, 3.0, ph - 22.0, accent, accent);
+                }
                 ui::icon(
                     *icon,
                     px + pw - ph * 0.42,
                     py + ph * 0.56,
                     ph * 0.66,
-                    rgba(0xFFFFFF, if sel { 0.34 } else { 0.22 }),
+                    if sel { rgba(0xFFFFFF, 0.34) } else { ui::with_alpha(*fill, 0.64) },
                 );
-                let big = i == 0;
                 ui::text_shadow(
                     title,
                     px + 16.0,
@@ -1336,12 +1367,12 @@ impl App {
             });
         }
 
-        // Current kart plate (top right), kart itself stands on the plaza below.
-        self.slide_in(0.22, 340.0, 0.0, || {
-            let (x, y, w, h) = (372.0, 58.0, 254.0, 120.0);
+        // Keep the kart unobstructed. The detailed setup stays in the garage.
+        self.slide_in(0.22, 0.0, 130.0, || {
+            let (x, y, w, h) = (358.0, 387.0, 251.0, 46.0);
             ui::plate(x, y, w, h, Plate::dark(), self.time_s);
             let name = if zh { &vdef.name_zh } else { &vdef.name };
-            ui::text(name, x + 14.0, y + 8.0, 15.0, pal::GOLD, true, Align::Left);
+            ui::text(name, x + 17.0, y + 6.0, 16.0, pal::GOLD, true, Align::Left);
             let state = if kart.clunker {
                 if zh {
                     "报废车 -20%".to_string()
@@ -1360,16 +1391,13 @@ impl App {
             };
             ui::text(
                 &meta,
-                x + 14.0,
-                y + 29.0,
+                x + 17.0,
+                y + 27.0,
                 11.0,
                 if kart.clunker { pal::CORAL } else { pal::CYAN },
                 true,
                 Align::Left,
             );
-            let st = kart.computed(vdef);
-            let base = [st.speed, st.drift, st.charge, st.nitro];
-            self.stat_rows(x + 14.0, y + 50.0, w - 30.0, base, base, 16.0);
         });
 
         let mut hints = vec![(c.label(Button::A), if zh { "确认" } else { "OK" })];
@@ -2315,13 +2343,7 @@ impl App {
         let p = sim.player();
         let eff = sim.effective_mode();
 
-        let boost_lvl = if p.nitro_active_t > 0.0 || p.drs_active {
-            1.0
-        } else if p.mini_boost_t > 0.0 || p.pad_boost_t > 0.0 {
-            0.65
-        } else {
-            0.0
-        };
+        let boost_lvl = (sim.fov_kick / 11.0).clamp(0.0, 1.0);
         if boost_lvl > 0.0 {
             ui::draw_speedlines(
                 boost_lvl,
@@ -2647,35 +2669,34 @@ impl App {
         }
 
         // Centre: countdown, then one message at a time.
-        if sim.countdown_t > 0.0 {
-            let n = sim.countdown_t.ceil();
-            let since = n - sim.countdown_t;
-            let s = 1.7 - 0.7 * ui::ease_out_back((1.0 - since) / 0.3);
-            scaled(ui::W * 0.5, 160.0, s, || {
-                ui::text_outline(
-                    &format!("{}", n as i32),
-                    ui::W * 0.5,
-                    120.0,
-                    80.0,
-                    pal::GOLD,
-                    Align::Center,
-                );
-            });
-            let hint = if zh {
-                "绿灯瞬间按油门：起步喷！"
-            } else {
-                "Hit the gas on GO for a launch boost!"
-            };
-            let w = ui::measure(hint, 13.0, true) + 34.0;
-            ui::plate(
-                (ui::W - w) * 0.5,
-                222.0,
-                w,
-                28.0,
-                Plate::new(rgba(0x16234A, 0.95)),
-                self.time_s,
+        let starting = sim.countdown_t > 0.0;
+        let green = !starting && eff != RaceMode::DriftLab && sim.race_time_s < 0.44;
+        if starting || green {
+            let n = sim.countdown_t.ceil().clamp(0.0, 3.0) as usize;
+            let alpha = if green { (1.0 - ui::phase(sim.race_time_s, 0.26, 0.18)).max(0.0) } else { 1.0 };
+            let cx = ui::W * 0.5;
+            ui::plate(cx - 69.0, 79.0, 138.0, 48.0, Plate::new(rgba(0x14243A, 0.92 * alpha)), self.time_s);
+            for i in 0..3 {
+                let x = cx - 39.0 + i as f32 * 39.0;
+                let lit = green || i + n <= 3;
+                let color = if green { pal::EMERALD } else { pal::CORAL };
+                ui::rrect(x - 16.0, 87.0, 32.0, 30.0, 8.0, rgba(0x091527, alpha));
+                let lamp = if lit { color } else { rgb(0x3C4B60) };
+                ui::rrect(x - 12.0, 91.0, 24.0, 22.0, 6.0, ui::with_alpha(lamp, alpha));
+                if lit {
+                    ui::rrect(x - 8.0, 93.0, 16.0, 4.0, 2.0, rgba(0xFFFFFF, alpha * 0.48));
+                }
+            }
+            let prompt = if green { "GO!" } else if zh { "绿灯时按油门" } else { "HIT GAS ON GREEN" };
+            let color = if green { pal::EMERALD } else { pal::WHITE };
+            ui::text_outline(
+                prompt,
+                cx,
+                133.0,
+                if green { 32.0 } else { 15.0 },
+                ui::with_alpha(color, alpha),
+                Align::Center,
             );
-            ui::text(hint, ui::W * 0.5, 229.0, 13.0, pal::WHITE, true, Align::Center);
         } else if let Some((m, t)) = &self.hud_cur {
             if m.big {
                 let s = 0.35 + 0.65 * ui::ease_out_back(*t / 0.22);
@@ -2685,7 +2706,7 @@ impl App {
                         &m.text,
                         ui::W * 0.5,
                         132.0,
-                        28.0,
+                        24.0,
                         ui::with_alpha(m.color, a),
                         Align::Center,
                     );
@@ -2720,6 +2741,26 @@ impl App {
                     true,
                     Align::Center,
                 );
+            }
+        }
+
+        if eff != RaceMode::DriftLab && !starting && !green {
+            let hint = if p.mini_window > 0.0 {
+                Some((if zh { "松开再点油门" } else { "RELEASE, THEN TAP GAS" }, p.mini_window / 0.42))
+            } else if eff == RaceMode::StreetRace && p.lap <= 1 && p.drifting && p.drift_time > 0.20 {
+                Some((if zh { "反打方向回正" } else { "COUNTER-STEER TO EXIT" }, 0.0))
+            } else {
+                None
+            };
+            if let Some((label, remaining)) = hint {
+                let width = ui::measure(label, 12.0, true) + 36.0;
+                let x = (ui::W - width) * 0.5;
+                ui::plate(x, 376.0, width, 27.0, Plate::new(rgba(0x172842, 0.92)), self.time_s);
+                let color = if remaining > 0.0 { pal::GOLD } else { pal::WHITE };
+                ui::text(label, ui::W * 0.5, 381.0, 12.0, color, true, Align::Center);
+                if remaining > 0.0 {
+                    ui::rrect(x + 12.0, 398.0, (width - 24.0) * remaining.min(1.0), 2.0, 1.0, color);
+                }
             }
         }
 
@@ -2769,7 +2810,7 @@ impl App {
             18.0,
             self.time_s,
         );
-        let opts = [
+        let opts: [String; PAUSE_ITEMS] = [
             if zh {
                 "继续比赛".to_string()
             } else {
@@ -2797,6 +2838,11 @@ impl App {
                 format!("Music: {}", if self.save.music_on { "ON" } else { "OFF" })
             },
             if zh {
+                format!("震动反馈：{}", if self.save.rumble_on { "开" } else { "关" })
+            } else {
+                format!("Vibration: {}", if self.save.rumble_on { "ON" } else { "OFF" })
+            },
+            if zh {
                 "语言：简体中文".to_string()
             } else {
                 "Language: English".to_string()
@@ -2809,7 +2855,7 @@ impl App {
         ];
         for (i, o) in opts.iter().enumerate() {
             let on = i == sel;
-            let fill = if i == 5 {
+            let fill = if i == PAUSE_ITEMS - 1 {
                 rgb(0xB91C1C)
             } else if on {
                 rgb(0x1E8FF0)
@@ -2818,13 +2864,13 @@ impl App {
             };
             let (px, py, pw, _) = ui::plate(
                 210.0,
-                110.0 + i as f32 * 48.0,
+                110.0 + i as f32 * 41.0,
                 220.0,
-                38.0,
+                33.0,
                 Plate::new(fill).focus(self.focus(on)).dim(!on),
                 self.time_s,
             );
-            ui::text(o, px + pw * 0.5, py + 11.0, 14.0, pal::WHITE, true, Align::Center);
+            ui::text(o, px + pw * 0.5, py + 8.0, 14.0, pal::WHITE, true, Align::Center);
         }
         ui::hint_bar(&[
             (c.label(Button::A), if zh { "确定" } else { "OK" }),
@@ -2918,15 +2964,19 @@ impl App {
             });
         }
         // A tag under the centre call-out (big trick text or small banner) fades so the call-out stays readable.
-        let msg_rect = self.hud_cur.as_ref().filter(|_| sim.countdown_t <= 0.0).map(|(m, _)| {
-            if m.big {
-                let w = ui::measure(&m.text, 28.0, true);
-                ((ui::W - w) * 0.5, 126.0, (ui::W + w) * 0.5, 168.0)
-            } else {
-                let w = ui::measure(&m.text, 13.5, true) + 34.0;
-                ((ui::W - w) * 0.5, 90.0, (ui::W + w) * 0.5, 122.0)
-            }
-        });
+        let msg_rect = if sim.countdown_t > 0.0 || sim.race_time_s < 0.44 && sim.active_racer_count() > 1 {
+            Some((238.0, 78.0, 402.0, 159.0))
+        } else {
+            self.hud_cur.as_ref().map(|(m, _)| {
+                if m.big {
+                    let w = ui::measure(&m.text, 24.0, true);
+                    ((ui::W - w) * 0.5, 126.0, (ui::W + w) * 0.5, 168.0)
+                } else {
+                    let w = ui::measure(&m.text, 13.5, true) + 34.0;
+                    ((ui::W - w) * 0.5, 90.0, (ui::W + w) * 0.5, 122.0)
+                }
+            })
+        };
         for t in tags.iter().rev() {
             let under_msg = msg_rect.is_some_and(|(x0, y0, x1, y1)| {
                 t.px < x1 && x0 < t.px + t.w && t.py < y1 && y0 < t.py + H
@@ -2993,7 +3043,15 @@ impl App {
             mix.speed = (p.speed / top).clamp(0.0, 1.6);
             mix.throttle = self.autopilot || c.race_input().throttle;
             let slide = (p.slip_angle.abs() * p.speed.max(0.0) / 18.0).min(1.0);
-            mix.squeal = if p.wall_sliding { slide.max(0.5) } else { slide };
+            mix.squeal = slide;
+            mix.wall_scrape = p.wall_sliding;
+            mix.boost = if p.nitro_active_t > 0.0 {
+                1.0
+            } else if p.mini_boost_t > 0.0 || p.pad_boost_t > 0.0 {
+                0.55
+            } else {
+                0.0
+            };
             mix.rival = sim
                 .racers
                 .iter()
@@ -3170,6 +3228,25 @@ impl App {
                         ui::INK,
                         true,
                         Align::Center,
+                    );
+                } else if let Some(best_lap_ms) = sim.best_lap_ms {
+                    ui::text(
+                        if zh { "最快圈" } else { "BEST LAP" },
+                        x + 134.0,
+                        y + 75.0,
+                        10.5,
+                        pal::MUTED,
+                        true,
+                        Align::Left,
+                    );
+                    ui::text(
+                        &format_time_ms(best_lap_ms),
+                        x + 134.0,
+                        y + 91.0,
+                        16.0,
+                        pal::CYAN,
+                        true,
+                        Align::Left,
                     );
                 }
             });

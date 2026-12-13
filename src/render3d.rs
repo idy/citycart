@@ -5,14 +5,14 @@
 //! - Textured `road.png` asphalt + curbs, Bund sidewalks, 512x512 facade-mapped Shanghai buildings,
 //!   drifting tire skidmarks, sleek spark streaks, layered translucent Nitro flames, and 60 FPS handheld LOD.
 
-use crate::economy::KartInstance;
+use crate::economy::{KartInstance, RaceMode};
 use crate::glb::{
     load_static_cpu_glb, load_texture_file, load_texture_repeat, load_vehicle_glb, CpuMesh, GpuMesh, OwnedTexture,
     VehicleModel,
 };
 use crate::m3::{color_f32, parse_hex_color, rgb, v3, wrap_angle, M4, V3};
 use crate::registry::{Registry, TrackDef};
-use crate::sim::{AiStyle, ParticleKind, RaceSession};
+use crate::sim::{grid_lat, grid_s, AiStyle, ParticleKind, RaceSession, Racer};
 use crate::track::TrackGeom;
 use raylib_sys::{self as ffi, Color, RenderTexture2D, Shader, Texture2D};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -20,6 +20,7 @@ use std::ffi::CString;
 
 const GLES: bool = cfg!(any(feature = "gizlet-os", target_os = "emscripten"));
 const MAX_SKIDS: usize = 96;
+const SHADOW_POINTS: usize = 10;
 /// Length of track per roadside-prop batch.
 const PROP_CHUNK_M: f32 = 40.0;
 
@@ -170,17 +171,75 @@ impl ShaderLocs {
 
 pub struct BakedTrack3D {
     pub track_id: String,
+    city_gp: bool,
     pub road_mesh: Option<GpuMesh>,
     pub road_tex: Option<OwnedTexture>,
     pub ground_mesh: Option<GpuMesh>,
     /// Roadside props cut into PROP_CHUNK_M stretches so far ones can be culled.
-    pub props_chunks: Vec<(V3, GpuMesh)>,
-    /// (centre, mesh, landmark): buildings batched per stretch of track.
-    pub building_chunks: Vec<(V3, GpuMesh, bool)>,
+    props_chunks: Vec<(Bounds, GpuMesh)>,
+    /// Buildings and props share a draw per stretch. Landmarks retain a longer sightline.
+    building_chunks: Vec<(Bounds, GpuMesh, bool)>,
     pub palette_tex: Option<OwnedTexture>,
     pub sky_top: Color,
     pub sky_horizon: Color,
     pub fog_color: Color,
+}
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    center: V3,
+    half: V3,
+}
+
+impl Bounds {
+    fn of(mesh: &CpuMesh) -> Self {
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for pos in &mesh.positions {
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(pos[axis]);
+                hi[axis] = hi[axis].max(pos[axis]);
+            }
+        }
+        let lo = v3(lo[0], lo[1], lo[2]);
+        let hi = v3(hi[0], hi[1], hi[2]);
+        Self {
+            center: (lo + hi) * 0.5,
+            half: (hi - lo) * 0.5,
+        }
+    }
+}
+
+struct RaceView {
+    eye: V3,
+    planes: [V3; 4],
+}
+
+impl RaceView {
+    fn new(eye: V3, target: V3, fovy: f32, aspect: f32) -> Self {
+        let fwd = (target - eye).norm();
+        let right = fwd.cross(V3::UP).norm();
+        let up = right.cross(fwd);
+        let vertical = (0.5 * fovy.to_radians()).tan();
+        let horizontal = fwd * (vertical * aspect);
+        let vertical = fwd * vertical;
+        Self {
+            eye,
+            planes: [horizontal + right, horizontal - right, vertical + up, vertical - up],
+        }
+    }
+
+    fn sees(&self, bounds: Bounds, reach: f32) -> bool {
+        let d = bounds.center - self.eye;
+        let h = bounds.half;
+        let dx = (d.x.abs() - h.x).max(0.0);
+        let dz = (d.z.abs() - h.z).max(0.0);
+        dx * dx + dz * dz <= reach * reach
+            && self.planes.iter().all(|p| {
+                let radius = p.x.abs() * h.x + p.y.abs() * h.y + p.z.abs() * h.z;
+                p.dot(d) >= -radius
+            })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -206,6 +265,7 @@ pub struct Renderer3D {
     coin_mesh: GpuMesh,
     gate_mesh: GpuMesh,
     shadow_mesh: GpuMesh,
+    shadow_ring: [V3; SHADOW_POINTS],
     plaza_mesh: GpuMesh,
     showroom_skyline: Option<GpuMesh>,
     baked: Option<BakedTrack3D>,
@@ -303,6 +363,65 @@ fn push_box(m: &mut CpuMesh, center: V3, half: V3, col: [u8; 4]) {
         v3(x0, y1, z0),
         v3(-1.0, 0.0, 0.0),
         col,
+    );
+}
+
+fn push_corner_board(mesh: &mut CpuMesh, pole: V3, right: V3, up: V3, face: V3, turn: f32) {
+    let panel = pole + up * 1.38;
+    let local = |x, y| panel + right * x + up * y;
+    push_quad(
+        mesh,
+        local(-0.07, -1.38),
+        local(0.07, -1.38),
+        local(0.07, -0.34),
+        local(-0.07, -0.34),
+        face,
+        [117, 124, 135, 255],
+    );
+    push_quad(
+        mesh,
+        local(-1.48, -0.45),
+        local(1.48, -0.45),
+        local(1.48, 0.45),
+        local(-1.48, 0.45),
+        face,
+        [38, 47, 62, 255],
+    );
+    for x in [-0.90, 0.0, 0.90] {
+        for stroke in [
+            [(-0.35, -0.33), (-0.11, -0.33), (0.39, 0.0), (0.15, 0.0)],
+            [(0.15, 0.0), (0.39, 0.0), (-0.11, 0.33), (-0.35, 0.33)],
+        ] {
+            let mut quad = stroke.map(|(dx, y)| local(x + dx * turn, y) + face * 0.025);
+            if turn < 0.0 {
+                quad.reverse();
+            }
+            push_quad(mesh, quad[0], quad[1], quad[2], quad[3], face, [247, 184, 73, 255]);
+        }
+    }
+}
+
+fn push_road_marking(
+    mesh: &mut CpuMesh,
+    track: &TrackGeom,
+    s: f32,
+    lateral: f32,
+    shape: [(f32, f32); 4],
+    height: f32,
+    color: [u8; 4],
+) {
+    let points = shape.map(|(x, z)| {
+        let seg = track.sample(s + z);
+        seg.pos + seg.right * (lateral + x) + seg.up * height
+    });
+    push_quad(
+        mesh,
+        points[0],
+        points[1],
+        points[2],
+        points[3],
+        track.sample(s).up,
+        color,
     );
 }
 
@@ -414,7 +533,26 @@ fn make_shadow_disc() -> GpuMesh {
     m.upload().unwrap()
 }
 
-/// Sunlit Bund Waterfront Turntable Plaza (bright stone, checkered ring, turquoise terrace, sunny vibes!).
+fn road_pose(track: &TrackGeom, racer: &Racer) -> M4 {
+    let segment = track.sample(racer.s);
+    let delta = racer.pos - segment.pos;
+    let n = segment.up;
+    let y = n.y.max(0.5);
+    let pos = v3(
+        racer.pos.x,
+        segment.pos.y - (delta.x * n.x + delta.z * n.z) / y,
+        racer.pos.z,
+    );
+    let (sin, cos) = racer.visual_yaw.sin_cos();
+    let pitch = ((n.x * sin + n.z * cos) / y).atan();
+    let roll = ((n.z * sin - n.x * cos) / y).atan();
+    M4::translate(pos)
+        .mul(M4::rot_y(racer.visual_yaw))
+        .mul(M4::rot_x(pitch))
+        .mul(M4::rot_z(roll))
+}
+
+/// Waterfront garage turntable with an inlaid band around the presentation pad.
 fn make_showroom_plaza() -> GpuMesh {
     let mut m = CpuMesh::default();
     let segs = 32usize;
@@ -438,21 +576,30 @@ fn make_showroom_plaza() -> GpuMesh {
             m.colors.push(col);
         }
         m.indices.extend_from_slice(&[base, base + 1, base + 2]);
-        // Red & white PopKart racing curb ring!
         let nr = v3(x0 + x1, 0.0, z0 + z1).norm();
-        let rim = if i % 2 == 0 {
-            [242, 56, 48, 255]
+        let band = if i % 8 < 2 {
+            [211, 143, 88, 255]
         } else {
-            [252, 252, 255, 255]
+            [93, 108, 122, 255]
         };
         push_quad(
             &mut m,
-            v3(x0, -h, z0),
             v3(x1, -h, z1),
-            v3(x1, 0.0, z1),
+            v3(x0, -h, z0),
             v3(x0, 0.0, z0),
+            v3(x1, 0.0, z1),
             nr,
-            rim,
+            [53, 58, 67, 255],
+        );
+        let outer = (r + 0.13) / r;
+        push_quad(
+            &mut m,
+            v3(x0, 0.004, z0),
+            v3(x1, 0.004, z1),
+            v3(x1 * outer, 0.004, z1 * outer),
+            v3(x0 * outer, 0.004, z0 * outer),
+            V3::UP,
+            band,
         );
     }
     // Warm sunlit Bund sandstone plaza deck (rich contrast against white/yellow karts!)
@@ -460,16 +607,25 @@ fn make_showroom_plaza() -> GpuMesh {
     // Bund balustrade wall behind plaza
     push_box(&mut m, v3(0.0, 0.12, -7.8), v3(18.0, 0.50, 0.55), [212, 202, 184, 255]);
     push_box(&mut m, v3(0.0, 0.44, -7.8), v3(18.2, 0.14, 0.72), [235, 228, 212, 255]);
-    // Sparkling Huangpu River water stretching toward Lujiazui
-    push_quad(
-        &mut m,
-        v3(-160.0, -1.8, -140.0),
-        v3(-160.0, -1.8, -8.0),
-        v3(160.0, -1.8, -8.0),
-        v3(160.0, -1.8, -140.0),
-        v3(0.0, 1.0, 0.0),
-        [56, 178, 224, 255],
-    );
+    // Extra vertices give the water an even fog falloff across the visible river.
+    for (z0, z1, tint) in [
+        (-58.0, -36.0, [85, 138, 155, 255]),
+        (-36.0, -20.0, [78, 135, 151, 255]),
+        (-20.0, -7.3, [72, 128, 145, 255]),
+    ] {
+        for x in [-96.0, -64.0, -32.0, 0.0, 32.0, 64.0] {
+            push_quad(
+                &mut m,
+                v3(x, -1.8, z0),
+                v3(x, -1.8, z1),
+                v3(x + 32.0, -1.8, z1),
+                v3(x + 32.0, -1.8, z0),
+                V3::UP,
+                tint,
+            );
+        }
+    }
+    push_box(&mut m, v3(0.0, -2.48, -92.0), v3(74.0, 0.8, 35.0), [132, 142, 130, 255]);
     m.upload().unwrap()
 }
 
@@ -555,9 +711,9 @@ impl Renderer3D {
         let mut sky_cpu = CpuMesh::default();
         if let Some(metro) = building_cpu.get("modern_metro") {
             let placements: [(&str, V3, f32, f32); 5] = [
-                ("tower_pearl", v3(8.0, -2.0, -68.0), 0.3, 0.62),
-                ("tower_glass_a", v3(-12.0, -2.0, -76.0), 0.5, 0.55),
-                ("tower_glass_a", v3(24.0, -2.0, -74.0), -0.4, 0.48),
+                ("tower_pearl", v3(8.0, -1.68, -76.0), 0.3, 0.57),
+                ("tower_glass_a", v3(-12.0, -1.68, -83.0), 0.5, 0.53),
+                ("tower_glass_a", v3(24.0, -1.68, -81.0), -0.4, 0.48),
                 ("street_low_a", v3(-26.0, -1.8, -58.0), 0.2, 0.72),
                 ("street_low_b", v3(36.0, -1.8, -60.0), -0.3, 0.72),
             ];
@@ -584,6 +740,11 @@ impl Renderer3D {
             coin_mesh: make_coin_mesh(),
             gate_mesh: make_gate_arch_mesh(),
             shadow_mesh: make_shadow_disc(),
+            shadow_ring: std::array::from_fn(|i| {
+                let theta = i as f32 * std::f32::consts::TAU / SHADOW_POINTS as f32;
+                let (sin, cos) = theta.sin_cos();
+                v3(cos * 1.22, 0.045, sin * 1.65)
+            }),
             plaza_mesh: make_showroom_plaza(),
             showroom_skyline,
             baked: None,
@@ -612,34 +773,36 @@ impl Renderer3D {
 
     /// Bakes textured `road.png` asphalt + curbs, Bund sidewalks, Pit Lane, DRS strips,
     /// corner chevrons, start/finish gantry, Huangpu River, and 40m batched facade-mapped city chunks.
-    pub fn ensure_track_baked(&mut self, reg: &Registry, def: &TrackDef, track: &TrackGeom) {
-        if self.baked.as_ref().is_some_and(|b| b.track_id == track.id) {
+    fn ensure_track_baked(&mut self, reg: &Registry, def: &TrackDef, track: &TrackGeom, city_gp: bool) {
+        if self
+            .baked
+            .as_ref()
+            .is_some_and(|b| b.track_id == track.id && b.city_gp == city_gp)
+        {
             return;
         }
         let mut road = CpuMesh::default();
         let n_chunks = (track.total_len / PROP_CHUNK_M).ceil() as usize + 1;
-        let mut prop_chunks: Vec<CpuMesh> = (0..n_chunks).map(|_| CpuMesh::default()).collect();
-        let mut prop_centers: Vec<(V3, f32)> = vec![(V3::ZERO, 0.0); n_chunks];
+        let mut prop_chunks: Vec<[CpuMesh; 2]> = (0..n_chunks).map(|_| Default::default()).collect();
         let chunk_of = |s: f32| ((s.max(0.0) / PROP_CHUNK_M) as usize).min(n_chunks - 1);
         let n = track.segs.len();
         let (ps0, ps1, plat) = track.pit_range;
+        let road_repeat = (track.total_len / 18.0).round() / track.total_len;
 
         for i in 0..n {
             let a = track.segs[i];
             let b = track.segs[(i + 1) % n];
             let up = a.up;
-            let cw = 1.10;
+            let cw = 0.55;
             let ci = chunk_of(a.s);
-            prop_centers[ci].0 = prop_centers[ci].0 + a.pos;
-            prop_centers[ci].1 += 1.0;
-            let mut props = &mut prop_chunks[ci];
+            let [left, right] = &mut prop_chunks[ci];
             // Road + curbs baked seamlessly into ONE textured strip via `road.png`!
             let a_l = a.pos - a.right * (a.half_width + cw);
             let a_r = a.pos + a.right * (a.half_width + cw);
             let b_l = b.pos - b.right * (b.half_width + cw);
             let b_r = b.pos + b.right * (b.half_width + cw);
-            let v0 = a.s / 18.0;
-            let v1 = (a.s + track.seg_step) / 18.0;
+            let v0 = a.s * road_repeat;
+            let v1 = (a.s + track.seg_step) * road_repeat;
             push_quad_uv(
                 &mut road,
                 a_l,
@@ -651,23 +814,18 @@ impl Renderer3D {
                 [255, 255, 255, 255],
             );
 
-            // Warm sunlit Bund granite sidewalks & clean white/navy low guardrails!
+            // Warm granite walks have a dark, readable edge where the track ends.
             let sw = 4.6;
-            let in_pit_span = a.s >= ps0 - 28.0 && a.s <= ps1 + 18.0;
+            let in_pit_span = city_gp && a.s >= ps0 - 28.0 && a.s <= ps1 + 18.0;
             let walk_col = if (i / 2) % 2 == 0 {
-                [226, 218, 202, 255]
+                [194, 185, 173, 255]
             } else {
-                [216, 208, 192, 255]
+                [188, 178, 166, 255]
             };
-            let rail_col = if i % 4 == 0 {
-                [238, 62, 54, 255]
-            } else {
-                [244, 248, 252, 255]
-            };
+            let rail_col = [63, 75, 91, 255];
             if !in_pit_span {
-                // Raised left sidewalk
                 push_quad(
-                    &mut props,
+                    left,
                     a_l - a.right * sw + up * 0.18,
                     a_l + up * 0.18,
                     b_l + up * 0.18,
@@ -675,27 +833,18 @@ impl Renderer3D {
                     up,
                     walk_col,
                 );
-                // Crisp inner barrier rail facing road (+right)
-                push_quad(
-                    &mut props,
-                    a_l,
-                    a_l + up * 0.68,
-                    b_l + up * 0.68,
-                    b_l,
-                    a.right,
-                    rail_col,
-                );
+                push_quad(left, a_l, b_l, b_l + up * 0.44, a_l + up * 0.44, a.right, rail_col);
             } else {
                 // Pit lane concrete bay on left side
                 let pit_outer_a = a.pos + a.right * (plat - 3.6);
                 let pit_outer_b = b.pos + b.right * (plat - 3.6);
                 let pit_col = if (i / 2) % 2 == 0 {
-                    [48, 138, 142, 255]
+                    [85, 129, 133, 255]
                 } else {
-                    [62, 162, 166, 255]
+                    [94, 142, 146, 255]
                 };
                 push_quad(
-                    &mut props,
+                    left,
                     pit_outer_a + up * 0.03,
                     a_l + up * 0.03,
                     b_l + up * 0.03,
@@ -704,18 +853,17 @@ impl Renderer3D {
                     pit_col,
                 );
                 push_quad(
-                    &mut props,
+                    left,
                     pit_outer_a,
-                    pit_outer_a + up * 0.85,
-                    pit_outer_b + up * 0.85,
                     pit_outer_b,
+                    pit_outer_b + up * 0.58,
+                    pit_outer_a + up * 0.58,
                     a.right,
-                    [250, 204, 21, 255],
+                    rail_col,
                 );
             }
-            // Raised right sidewalk + inner barrier rail (-right)
             push_quad(
-                &mut props,
+                right,
                 a_r + up * 0.18,
                 a_r + a.right * sw + up * 0.18,
                 b_r + b.right * sw + up * 0.18,
@@ -723,70 +871,44 @@ impl Renderer3D {
                 up,
                 walk_col,
             );
-            push_quad(
-                &mut props,
-                b_r,
-                b_r + up * 0.68,
-                a_r + up * 0.68,
-                a_r,
-                -a.right,
-                rail_col,
-            );
+            push_quad(right, b_r, a_r, a_r + up * 0.44, b_r + up * 0.44, -a.right, rail_col);
 
-            // Corner turn-guide neon chevron boards on high-curvature outer walls!
+            // Put retroreflective arrows on the approach side of tight bends.
             if i % 4 == 0 {
                 let next4 = track.segs[(i + 5) % n];
                 let turn = a.right.dot(next4.fwd);
                 if turn.abs() > 0.11 {
                     let outer_side = if turn > 0.0 { -1.0 } else { 1.0 };
-                    let edge = a.pos + a.right * (outer_side * (a.half_width + cw + 0.55));
-                    let yaw = a.fwd.x.atan2(a.fwd.z) + outer_side * -0.15;
-                    let cm = M4::translate(edge + up * 1.15).mul(M4::rot_y(yaw));
-                    // Yellow corner board with red chevron stripes on a grey post.
-                    let mut board = CpuMesh::default();
-                    push_box(&mut board, V3::ZERO, v3(0.10, 0.55, 1.30), [255, 214, 42, 255]);
-                    for k in [-0.78f32, -0.26, 0.26, 0.78] {
-                        push_box(
-                            &mut board,
-                            v3(-outer_side * 0.11, 0.0, k),
-                            v3(0.03, 0.46, 0.13),
-                            [232, 54, 45, 255],
-                        );
-                    }
-                    push_box(
-                        &mut board,
-                        v3(0.0, -0.82, 0.0),
-                        v3(0.07, 0.30, 0.07),
-                        [150, 160, 176, 255],
-                    );
-                    props.append_transformed(&board, cm, None);
+                    let edge = a.pos + a.right * (outer_side * (a.half_width + cw + 1.05));
+                    let outer = if outer_side < 0.0 { &mut *left } else { &mut *right };
+                    push_corner_board(outer, edge, a.right, up, -a.fwd, turn.signum());
                 }
             }
 
             // Viaduct deck concrete skirt when elevated
             if a.pos.y > 0.6 || b.pos.y > 0.6 {
                 let skirt = [184, 192, 206, 255];
-                push_quad(&mut props, a_l - up * 1.5, b_l - up * 1.5, b_l, a_l, -a.right, skirt);
-                push_quad(&mut props, b_r - up * 1.5, a_r - up * 1.5, a_r, b_r, a.right, skirt);
+                push_quad(left, b_l - up * 1.5, a_l - up * 1.5, a_l, b_l, -a.right, skirt);
+                push_quad(right, a_r - up * 1.5, b_r - up * 1.5, b_r, a_r, a.right, skirt);
             }
 
-            // DRS Zone bright cyan asphalt strips
-            if track.in_drs_zone(a.s) && i % 2 == 0 {
+            // City GP uses narrow blue painted markers to denote its DRS zones.
+            if city_gp && track.in_drs_zone(a.s) && i % 2 == 0 {
                 let d0 = a.pos - a.right * (a.half_width * 0.72) + up * 0.05;
                 let d1 = a.pos - a.right * (a.half_width * 0.60) + up * 0.05;
                 let d2 = b.pos - b.right * (b.half_width * 0.60) + up * 0.05;
                 let d3 = b.pos - b.right * (b.half_width * 0.72) + up * 0.05;
-                push_quad(&mut props, d0, d1, d2, d3, up, [34, 224, 248, 255]);
+                push_quad(left, d0, d1, d2, d3, up, [34, 224, 248, 255]);
                 let e0 = a.pos + a.right * (a.half_width * 0.60) + up * 0.05;
                 let e1 = a.pos + a.right * (a.half_width * 0.72) + up * 0.05;
                 let e2 = b.pos + b.right * (b.half_width * 0.72) + up * 0.05;
                 let e3 = b.pos + b.right * (b.half_width * 0.60) + up * 0.05;
-                push_quad(&mut props, e0, e1, e2, e3, up, [34, 224, 248, 255]);
+                push_quad(right, e0, e1, e2, e3, up, [34, 224, 248, 255]);
             }
         }
 
-        // Start / Finish Checkered Strip & Vibrant PopKart Start Gantry
-        let mut props = &mut prop_chunks[0];
+        // Checkered timing line and a low-profile race gantry.
+        let mut props = &mut prop_chunks[0][0];
         let s0 = track.sample(0.0);
         let s1 = track.sample(3.4);
         let sq = 8usize;
@@ -826,59 +948,88 @@ impl Renderer3D {
         let yaw0 = s0.fwd.x.atan2(s0.fwd.z);
         let gx = M4::translate(s0.pos).mul(M4::rot_y(yaw0));
         let mut gantry_cpu = CpuMesh::default();
-        let gw = s0.half_width + 1.4;
-        push_box(
-            &mut gantry_cpu,
-            v3(-gw, 3.8, 0.0),
-            v3(0.68, 3.8, 0.68),
-            [238, 52, 46, 255],
-        );
-        push_box(
-            &mut gantry_cpu,
-            v3(gw, 3.8, 0.0),
-            v3(0.68, 3.8, 0.68),
-            [238, 52, 46, 255],
-        );
-        push_box(
-            &mut gantry_cpu,
-            v3(0.0, 7.1, 0.0),
-            v3(gw + 0.9, 1.0, 0.82),
-            [26, 40, 68, 255],
-        );
-        push_box(
-            &mut gantry_cpu,
-            v3(0.0, 7.9, 0.0),
-            v3(gw * 0.90, 0.28, 0.88),
-            [255, 212, 42, 255],
-        );
-        props.append_transformed(&gantry_cpu, gx, None);
-
-        // Glowing Boost Pads (vibrant cyan/gold chevrons)
-        for pad in &track.boost_pads {
-            let props = &mut prop_chunks[chunk_of(pad.s)];
-            let pyaw = pad.fwd.x.atan2(pad.fwd.z);
-            let px = M4::translate(pad.pos + v3(0.0, 0.06, 0.0)).mul(M4::rot_y(pyaw));
-            // Dark pad with a yellow rim and three cyan chevrons pointing forward.
-            let mut pm = CpuMesh::default();
-            push_box(&mut pm, v3(0.0, 0.0, 0.0), v3(1.78, 0.025, 3.25), [255, 196, 24, 255]);
-            push_box(&mut pm, v3(0.0, 0.012, 0.0), v3(1.58, 0.03, 3.05), [28, 40, 72, 255]);
-            let mut arm = CpuMesh::default();
-            push_box(&mut arm, V3::ZERO, v3(0.17, 0.035, 0.72), [36, 226, 252, 255]);
-            for c in [-1.75f32, 0.0, 1.75] {
-                for side in [-1.0f32, 1.0] {
-                    let xf = M4::translate(v3(side * 0.55, 0.03, c - 0.12)).mul(M4::rot_y(-side * 0.95));
-                    pm.append_transformed(&arm, xf, None);
+        let gw = s0.half_width + 1.25;
+        let steel = [48, 57, 71, 255];
+        let cream = [222, 208, 184, 255];
+        let copper = [205, 104, 65, 255];
+        for x in [-gw, gw] {
+            push_box(&mut gantry_cpu, v3(x, 3.35, 0.0), v3(0.28, 3.35, 0.36), steel);
+            push_box(&mut gantry_cpu, v3(x, 0.48, 0.0), v3(0.60, 0.48, 0.62), cream);
+            push_box(&mut gantry_cpu, v3(x, 5.95, 0.0), v3(0.35, 0.33, 0.43), copper);
+        }
+        push_box(&mut gantry_cpu, v3(0.0, 6.42, 0.0), v3(gw + 0.53, 0.44, 0.55), steel);
+        push_box(&mut gantry_cpu, v3(0.0, 6.86, 0.0), v3(gw + 0.63, 0.10, 0.65), cream);
+        for row in 0..2 {
+            for col in 0..10 {
+                if (row + col) % 2 == 0 {
+                    let x = (col as f32 - 5.0) * 0.48;
+                    let y = 6.08 + row as f32 * 0.33;
+                    push_quad(
+                        &mut gantry_cpu,
+                        v3(x + 0.48, y, -0.56),
+                        v3(x, y, -0.56),
+                        v3(x, y + 0.33, -0.56),
+                        v3(x + 0.48, y + 0.33, -0.56),
+                        v3(0.0, 0.0, -1.0),
+                        cream,
+                    );
                 }
             }
-            props.append_transformed(&pm, px, None);
+        }
+        props.append_transformed(&gantry_cpu, gx, None);
+
+        if !def.is_lab {
+            for slot in 0..4 {
+                let s = grid_s(track, slot);
+                let lane = grid_lat(slot);
+                let props = &mut prop_chunks[chunk_of(s)][usize::from(lane > 0.0)];
+                for strip in [
+                    [(-1.35, 1.35), (1.35, 1.35), (1.35, 1.49), (-1.35, 1.49)],
+                    [(-1.35, 0.52), (-1.21, 0.52), (-1.21, 1.35), (-1.35, 1.35)],
+                    [(1.21, 0.52), (1.35, 0.52), (1.35, 1.35), (1.21, 1.35)],
+                ] {
+                    push_road_marking(props, track, s, lane, strip, 0.055, [205, 192, 165, 255]);
+                }
+            }
         }
 
-        // Lush Sunlit Emerald Parkland + Sparkling Azure Huangpu River!
+        // Paint the boost arrows onto the racing surface, following its pitch and bank.
+        for pad in &track.boost_pads {
+            let props = &mut prop_chunks[chunk_of(pad.s)][usize::from(pad.lateral > 0.0)];
+            let mut marking = |shape: [(f32, f32); 4], height, color| {
+                push_road_marking(props, track, pad.s, pad.lateral, shape, height, color);
+            };
+            marking(
+                [(-1.68, -3.15), (1.68, -3.15), (1.68, 3.15), (-1.68, 3.15)],
+                0.09,
+                [232, 162, 68, 255],
+            );
+            marking(
+                [(-1.54, -2.98), (1.54, -2.98), (1.54, 2.98), (-1.54, 2.98)],
+                0.11,
+                [33, 51, 67, 255],
+            );
+            for z in [-1.85f32, -0.05, 1.75] {
+                let turquoise = [61, 217, 199, 255];
+                marking(
+                    [(-1.12, z - 0.32), (-0.78, z - 0.32), (0.0, z + 0.30), (0.0, z + 0.66)],
+                    0.14,
+                    turquoise,
+                );
+                marking(
+                    [(0.0, z + 0.30), (0.78, z - 0.32), (1.12, z - 0.32), (0.0, z + 0.66)],
+                    0.14,
+                    turquoise,
+                );
+            }
+        }
+
+        // Neutral grass around the course, with a light shallows band on each bank.
         let mut ground = CpuMesh::default();
         let g_col = if def.is_lab {
-            [118, 192, 108, 255]
+            [116, 146, 101, 255]
         } else {
-            [96, 178, 104, 255]
+            [104, 137, 95, 255]
         };
         push_quad(
             &mut ground,
@@ -890,79 +1041,95 @@ impl Renderer3D {
             g_col,
         );
         if !def.is_lab {
-            // Sparkling turquoise-blue Huangpu River separating Puxi Bund & Pudong Lujiazui!
-            push_quad(
-                &mut ground,
-                v3(75.0, -0.18, -480.0),
-                v3(75.0, -0.18, 480.0),
-                v3(265.0, -0.18, 480.0),
-                v3(265.0, -0.18, -480.0),
-                v3(0.0, 1.0, 0.0),
-                [46, 172, 222, 255],
-            );
+            let shallows = [113, 163, 161, 255];
+            let channel = [60, 116, 141, 255];
+            for (x0, x1, left, right) in [
+                (75.0, 99.0, shallows, channel),
+                (99.0, 239.0, channel, channel),
+                (239.0, 265.0, channel, shallows),
+            ] {
+                let base = ground.colors.len();
+                push_quad(
+                    &mut ground,
+                    v3(x0, -0.18, -480.0),
+                    v3(x0, -0.18, 480.0),
+                    v3(x1, -0.18, 480.0),
+                    v3(x1, -0.18, -480.0),
+                    V3::UP,
+                    left,
+                );
+                ground.colors[base + 2..base + 4].fill(right);
+            }
         }
 
-        // Batch all roadside facade-mapped buildings & hero landmarks sharing `palette.png` into <=7 GPU chunks!
+        // Merge roadside props and buildings that share the palette into one draw per stretch.
         let kit = reg.kit(&def.kit);
         let palette_tex = load_texture_file(&kit.dir.join(&kit.palette));
         let road_tex = load_texture_repeat(&kit.dir.join("road.png"));
-        let mut grouped: BTreeMap<usize, (V3, usize, CpuMesh)> = BTreeMap::new();
+        let factor = if self.handheld_mode { 1 } else { 5 };
+        let mut grouped = BTreeMap::<(bool, i32, i32), CpuMesh>::new();
         if let Some(kit_meshes) = self.building_cpu.get(&def.kit) {
             for bp in &track.buildings {
                 let Some(src) = kit_meshes.get(&bp.block_id) else {
                     continue;
                 };
-                // Handheld: one batch per 40 m so the view cull can drop most of them.
+                // Landmarks span both riverbanks. Group nearby ones so they can leave the view separately.
                 let bucket = if bp.chunk_idx == 999 {
-                    999
-                } else if self.handheld_mode {
-                    bp.chunk_idx
+                    (
+                        true,
+                        (bp.pos.x / 128.0).floor() as i32,
+                        (bp.pos.z / 128.0).floor() as i32,
+                    )
                 } else {
-                    bp.chunk_idx / 5
+                    let side = if self.handheld_mode {
+                        let hint = ((bp.chunk_idx as f32 + 0.5) * PROP_CHUNK_M / track.seg_step) as usize;
+                        let (_, _, lateral) = track.project(bp.pos, Some(hint));
+                        i32::from(lateral > 0.0)
+                    } else {
+                        0
+                    };
+                    (false, (bp.chunk_idx / factor) as i32, side)
                 };
-                let entry = grouped
-                    .entry(bucket)
-                    .or_insert_with(|| (V3::ZERO, 0, CpuMesh::default()));
-                if entry.2.positions.len() + src.positions.len() >= 60_000 {
+                let entry = grouped.entry(bucket).or_default();
+                if entry.positions.len() + src.positions.len() >= 60_000 {
                     continue;
                 }
                 let xf = M4::translate(bp.pos)
                     .mul(M4::rot_y(bp.yaw))
                     .mul(M4::scale(v3(bp.scale, bp.scale, bp.scale)));
-                entry.2.append_transformed(src, xf, None);
-                entry.0 = entry.0 + bp.pos;
-                entry.1 += 1;
+                entry.append_transformed(src, xf, None);
             }
         }
-        // Roadside props join the building batch of the same stretch when the
-        // palette has a white texel to colour them with: one draw per stretch.
-        let factor = if self.handheld_mode { 1 } else { 5 };
         let white_uv = palette_white_uv(&kit.dir.join(&kit.palette));
-        let mut loose_props: Vec<(V3, CpuMesh)> = Vec::new();
-        for (ci, (mut m, (sum, cnt))) in prop_chunks.into_iter().zip(prop_centers).enumerate() {
-            if m.indices.is_empty() {
-                continue;
-            }
-            if let Some(uv) = white_uv {
-                let entry = grouped
-                    .entry(ci / factor)
-                    .or_insert_with(|| (V3::ZERO, 0, CpuMesh::default()));
-                if entry.2.positions.len() + m.positions.len() < 60_000 {
-                    for t in &mut m.texcoords {
-                        *t = uv;
-                    }
-                    entry.2.append_transformed(&m, M4::IDENTITY, None);
-                    entry.0 = entry.0 + sum;
-                    entry.1 += cnt as usize;
+        let mut loose_props = Vec::new();
+        for (ci, pair) in prop_chunks.into_iter().enumerate() {
+            for (side, mut m) in pair.into_iter().enumerate() {
+                if m.indices.is_empty() {
                     continue;
                 }
+                if let Some(uv) = white_uv {
+                    let entry = grouped
+                        .entry((
+                            false,
+                            (ci / factor) as i32,
+                            if self.handheld_mode { side as i32 } else { 0 },
+                        ))
+                        .or_default();
+                    if entry.positions.len() + m.positions.len() < 60_000 {
+                        for t in &mut m.texcoords {
+                            *t = uv;
+                        }
+                        entry.append_transformed(&m, M4::IDENTITY, None);
+                        continue;
+                    }
+                }
+                loose_props.push(m);
             }
-            loose_props.push((if cnt > 0.0 { sum * (1.0 / cnt) } else { V3::ZERO }, m));
         }
         let mut building_chunks = Vec::new();
         if std::env::var_os("CITYCART_PROFILE_FRAMES").is_some() {
-            let sizes: Vec<usize> = grouped.values().map(|(_, _, m)| m.indices.len() / 3).collect();
-            let props: usize = loose_props.iter().map(|(_, m)| m.indices.len() / 3).sum();
+            let sizes: Vec<usize> = grouped.values().map(CpuMesh::tri_count).collect();
+            let props: usize = loose_props.iter().map(CpuMesh::tri_count).sum();
             eprintln!(
                 "BAKE {}: road={} loose props={} in {} chunks, ground={} building+prop chunks={:?}",
                 track.id,
@@ -973,23 +1140,19 @@ impl Renderer3D {
                 sizes
             );
         }
-        for (bucket, (sum_pos, cnt, cpu)) in grouped {
+        for ((landmark, _, _), cpu) in grouped {
             if let Some(gpu) = cpu.upload() {
-                let center = if cnt > 0 {
-                    sum_pos * (1.0 / cnt as f32)
-                } else {
-                    V3::ZERO
-                };
-                building_chunks.push((center, gpu, bucket == 999));
+                building_chunks.push((Bounds::of(&cpu), gpu, landmark));
             }
         }
-        let props_chunks: Vec<(V3, GpuMesh)> = loose_props
+        let props_chunks = loose_props
             .into_iter()
-            .filter_map(|(c, m)| m.upload().map(|g| (c, g)))
+            .filter_map(|m| m.upload().map(|g| (Bounds::of(&m), g)))
             .collect();
 
         self.baked = Some(BakedTrack3D {
             track_id: track.id.clone(),
+            city_gp,
             road_mesh: road.upload(),
             road_tex,
             ground_mesh: ground.upload(),
@@ -1093,9 +1256,9 @@ impl Renderer3D {
 
         let sun = v3(0.45, 0.80, -0.38).norm();
         self.set_vec3(self.locs.sun_dir, [sun.x, sun.y, sun.z]);
-        self.set_vec3(self.locs.sun_col, [1.14, 1.08, 0.96]);
-        self.set_vec3(self.locs.shade_col, [0.56, 0.64, 0.78]);
-        self.set_vec3(self.locs.sky_col, [0.28, 0.40, 0.54]);
+        self.set_vec3(self.locs.sun_col, [1.07, 1.01, 0.91]);
+        self.set_vec3(self.locs.shade_col, [0.50, 0.56, 0.68]);
+        self.set_vec3(self.locs.sky_col, [0.16, 0.22, 0.30]);
         self.set_vec3(self.locs.cam_pos, [eye.x, eye.y, eye.z]);
         self.set_f32(self.locs.emissive, 0.0);
         self.set_f32(self.locs.rim_amt, 0.0);
@@ -1176,11 +1339,12 @@ impl Renderer3D {
         drs_open: bool,
         is_ghost: bool,
         fast_ai_lod: bool,
+        showroom_shadow: bool,
     ) {
         let white = self.white_tex.tex;
 
-        // Soft blob shadow directly beneath kart
-        if !is_ghost {
+        // Race shadows share the tire and particle batch. The showroom can draw its own.
+        if showroom_shadow {
             let shadow_m = world.mul(M4::translate(v3(0.0, 0.02, 0.0)));
             let sm = self.shadow_mesh.mesh;
             let st = self.shadow_mesh.tris;
@@ -1392,16 +1556,15 @@ impl Renderer3D {
         self.set_f32(self.locs.rim_amt, 0.0);
     }
 
-    /// Batches ALL drift skidmarks + spark streaks + smoke puffs into 1 single rlgl immediate draw!
-    fn draw_fx_batch(&mut self, sim: &RaceSession, cam_right: V3, cam_up: V3, frame_dt: f32) {
+    fn draw_fx_batch(&mut self, sim: &RaceSession, shadows: &[M4], cam_right: V3, cam_up: V3, frame_dt: f32) {
         let p = sim.player();
         // Keep the marks connected while the rear tires are sliding back into line.
         let slip = p.slip_angle.abs();
         if slip > 0.10 && p.speed > 14.0 {
-            let right = v3(-p.visual_yaw.cos(), 0.0, p.visual_yaw.sin());
-            let back = v3(-p.visual_yaw.sin(), 0.0, -p.visual_yaw.cos());
-            let wl = p.pos + back * 0.72 - right * 0.58 + v3(0.0, 0.05, 0.0);
-            let wr = p.pos + back * 0.72 + right * 0.58 + v3(0.0, 0.05, 0.0);
+            let road = road_pose(&sim.track, p);
+            let right = road.transform_dir(v3(-1.0, 0.0, 0.0));
+            let wl = road.transform_point(v3(0.58, 0.05, -0.72));
+            let wr = road.transform_point(v3(-0.58, 0.05, -0.72));
             if let (Some(pl), Some(pr)) = (self.last_skid_l, self.last_skid_r) {
                 let distance_sq = (wl - pl).len_sq();
                 if distance_sq > 0.25 && distance_sq < 25.0 {
@@ -1440,7 +1603,7 @@ impl Renderer3D {
             s.alpha > 0.02
         });
 
-        if self.skids.is_empty() && sim.particles.is_empty() {
+        if shadows.is_empty() && self.skids.is_empty() && sim.particles.is_empty() {
             return;
         }
         // Switch momentarily from custom VAO shader to rlgl's built-in immediate batch (1 draw call!)
@@ -1453,7 +1616,23 @@ impl Renderer3D {
             ffi::rlSetTexture(self.white_tex.tex.id);
             ffi::rlBegin(ffi::RL_QUADS as i32);
 
-            // 1. Dark rubber drift skidmarks on asphalt
+            // One shared contact-shadow batch avoids a separate draw on every rival.
+            // Repeat the last vertex to keep the triangular wedges in the quad batch.
+            for pose in shadows {
+                let center = pose.transform_point(v3(0.0, 0.045, 0.0));
+                for i in 0..SHADOW_POINTS {
+                    let a = pose.transform_point(self.shadow_ring[i]);
+                    let b = pose.transform_point(self.shadow_ring[(i + 1) % SHADOW_POINTS]);
+                    ffi::rlColor4ub(18, 23, 31, 131);
+                    ffi::rlVertex3f(center.x, center.y, center.z);
+                    ffi::rlColor4ub(18, 23, 31, 0);
+                    ffi::rlVertex3f(a.x, a.y, a.z);
+                    ffi::rlVertex3f(b.x, b.y, b.z);
+                    ffi::rlVertex3f(b.x, b.y, b.z);
+                }
+            }
+
+            // Dark rubber drift skidmarks on asphalt.
             for sk in &self.skids {
                 let hw = sk.right * 0.14;
                 let a = (sk.alpha * 255.0) as u8;
@@ -1468,11 +1647,21 @@ impl Renderer3D {
                 ffi::rlVertex3f(p3.x, p3.y, p3.z);
             }
 
-            // 2. Sleek billboarded drift spark streaks & soft translucent smoke puffs (zero cubes!)
+            // Billboarded sparks and smoke share the same texture.
             for pt in &sim.particles {
                 let k = (pt.life / pt.max_life).clamp(0.0, 1.0);
                 let (col, rx, ry) = match pt.kind {
                     ParticleKind::Spark => (rgb(0x38BDF8), 0.16 * k, 0.05 * k),
+                    ParticleKind::ContactSpark => (
+                        Color {
+                            r: 255,
+                            g: (140.0 + 105.0 * k) as u8,
+                            b: (58.0 + 155.0 * k) as u8,
+                            a: 255,
+                        },
+                        pt.size * 1.5 * k,
+                        pt.size * 0.50 * k,
+                    ),
                     ParticleKind::NitroFlame => (parse_hex_color(&p.flame_hex), 0.14 * k, 0.06 * k),
                     ParticleKind::DriftSmoke => (
                         rgb(0xF1F5F9),
@@ -1510,7 +1699,7 @@ impl Renderer3D {
             ffi::rlDisableColorBlend();
         }
         self.last_draws += 1;
-        self.last_tris += (self.skids.len() + sim.particles.len()) * 2;
+        self.last_tris += (shadows.len() * SHADOW_POINTS + self.skids.len() + sim.particles.len()) * 2;
         self.bound_vao = 0;
         self.bound_tex = 0;
     }
@@ -1578,7 +1767,8 @@ impl Renderer3D {
     ) {
         self.last_draws = 0;
         self.last_tris = 0;
-        self.ensure_track_baked(reg, &sim.track_def, &sim.track);
+        let mode = sim.effective_mode();
+        self.ensure_track_baked(reg, &sim.track_def, &sim.track, mode == RaceMode::CityF1GP);
 
         let p = sim.player();
         let frame_dt = (time_s - self.cam_last_time).clamp(0.0, 0.1);
@@ -1594,7 +1784,16 @@ impl Renderer3D {
         let cam_fwd = v3(self.cam_yaw.sin(), 0.0, self.cam_yaw.cos());
         let cam_right = cam_fwd.cross(V3::UP);
         let lat_swing = (-p.slip_angle * 0.65).clamp(-0.40, 0.40);
-        let desired_cam = p.pos - cam_fwd * 6.8 + cam_right * lat_swing + v3(0.0, 3.4, 0.0);
+        // Reveal the starting grid from higher up, then settle before the launch window.
+        let grid = if mode == RaceMode::StreetRace {
+            ((sim.countdown_t - 0.55) / 1.9).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let grid = grid * grid * (3.0 - 2.0 * grid);
+        let desired_cam = p.pos - cam_fwd * (6.8 + 2.8 * grid)
+            + cam_right * (lat_swing + 1.5 * grid)
+            + v3(0.0, 3.4 + 2.2 * grid, 0.0);
         let desired_tgt = p.pos + cam_fwd * 8.0 + v3(0.0, -0.2, 0.0);
         if snap {
             self.cam_pos = desired_cam;
@@ -1619,18 +1818,9 @@ impl Renderer3D {
 
         let fog_col = self.baked.as_ref().map(|b| b.fog_color).unwrap_or(rgb(0xBFE5FA));
         let eye = self.cam_pos + shake_v;
-        self.begin_pass(
-            eye,
-            self.cam_target,
-            57.0 + sim.fov_kick,
-            vp_x,
-            vp_y,
-            vp_w,
-            vp_h,
-            fog_col,
-            130.0,
-            380.0,
-        );
+        let fovy = 57.0 + sim.fov_kick + 8.0 * grid;
+        let view = RaceView::new(eye, self.cam_target, fovy, vp_w.max(1) as f32 / vp_h.max(1) as f32);
+        self.begin_pass(eye, self.cam_target, fovy, vp_x, vp_y, vp_w, vp_h, fog_col, 80.0, 340.0);
 
         let white = self.white_tex.tex;
         // 1. Static Ground, Textured Road, Props & Facade-Mapped City Chunks
@@ -1639,33 +1829,23 @@ impl Renderer3D {
             let road = baked.road_mesh.as_ref().map(|g| (g.mesh, g.tris));
             let rtex = baked.road_tex.as_ref().map(|t| t.tex).unwrap_or(white);
             let pal = baked.palette_tex.as_ref().map(|t| t.tex).unwrap_or(white);
-            let props: Vec<(V3, ffi::Mesh, usize)> =
-                baked.props_chunks.iter().map(|(c, g)| (*c, g.mesh, g.tris)).collect();
-            let chunks: Vec<(V3, ffi::Mesh, usize, bool)> = baked
+            let (streets, landmarks) = if self.handheld_mode {
+                (84.0, 290.0)
+            } else {
+                (360.0, 520.0)
+            };
+            let visible_props: Vec<_> = baked
+                .props_chunks
+                .iter()
+                .filter(|(bounds, _)| view.sees(*bounds, streets))
+                .map(|(_, mesh)| (mesh.mesh, mesh.tris))
+                .collect();
+            let visible_buildings: Vec<_> = baked
                 .building_chunks
                 .iter()
-                .map(|(c, g, lm)| (*c, g.mesh, g.tris, *lm))
+                .filter(|(bounds, _, landmark)| view.sees(*bounds, if *landmark { landmarks } else { streets }))
+                .map(|(_, mesh, _)| (mesh.mesh, mesh.tris))
                 .collect();
-
-            // Only stretches within reach and inside the horizontal view cone.
-            let eye = self.cam_pos;
-            let look = self.cam_target - self.cam_pos;
-            let ll = (look.x * look.x + look.z * look.z).sqrt().max(1e-3);
-            let (fx, fz) = (look.x / ll, look.z / ll);
-            let in_view = |c: V3, r: f32, reach: f32| {
-                let (dx, dz) = (c.x - eye.x, c.z - eye.z);
-                if dx * dx + dz * dz > (reach + r) * (reach + r) {
-                    return false;
-                }
-                let along = dx * fx + dz * fz;
-                let side = (dx * fz - dz * fx).abs();
-                along > -r && side <= along.max(0.0) * 0.9 + r
-            };
-            let (prop_reach, bld_reach, lm_reach) = if self.handheld_mode {
-                (75.0, 80.0, 240.0)
-            } else {
-                (300.0, 420.0, 600.0)
-            };
 
             if let Some((m, t)) = ground {
                 self.draw_raw(m, t, white, rgb(0xFFFFFF), M4::IDENTITY);
@@ -1673,57 +1853,58 @@ impl Renderer3D {
             if let Some((m, t)) = road {
                 self.draw_raw(m, t, rtex, rgb(0xFFFFFF), M4::IDENTITY);
             }
-            for (center, m, t) in props {
-                if in_view(center, PROP_CHUNK_M * 0.75, prop_reach) {
-                    self.draw_raw(m, t, white, rgb(0xFFFFFF), M4::IDENTITY);
-                }
+            for (m, t) in visible_props {
+                self.draw_raw(m, t, white, rgb(0xFFFFFF), M4::IDENTITY);
             }
-            for (center, m, t, landmark) in chunks {
-                let ok = if landmark {
-                    in_view(center, 120.0, lm_reach)
-                } else {
-                    in_view(center, 46.0, bld_reach)
-                };
-                if ok {
-                    self.draw_raw(m, t, pal, rgb(0xFFFFFF), M4::IDENTITY);
-                }
+            for (m, t) in visible_buildings {
+                self.draw_raw(m, t, pal, rgb(0xFFFFFF), M4::IDENTITY);
             }
         }
 
-        // 2. Checkpoint Hot Gate Arches
-        let next_gate = sim.next_gate_idx % sim.track.gates.len().max(1);
-        let gate_mesh = self.gate_mesh.mesh;
-        let gate_tris = self.gate_mesh.tris;
-        let gate_cull_sq = if self.handheld_mode {
-            110.0 * 110.0
-        } else {
-            180.0 * 180.0
-        };
-        for (gi, gate) in sim.track.gates.iter().enumerate() {
-            if gate.pos.xz_dist_sq(self.cam_pos) > gate_cull_sq {
-                continue;
+        // Only Checkpoint Rush has checkpoint arches. Give the next one the strongest signal.
+        if mode == RaceMode::CheckpointRush {
+            let gate_mesh = self.gate_mesh.mesh;
+            let gate_tris = self.gate_mesh.tris;
+            let gate_reach = if self.handheld_mode { 110.0 } else { 180.0 };
+            for (gi, gate) in sim.track.gates.iter().enumerate() {
+                let hw = gate.width * 0.5 + 0.8;
+                let gate_bounds = Bounds {
+                    center: gate.pos + v3(0.0, 3.5, 0.0),
+                    half: v3(gate.right.x.abs() * hw + 1.0, 4.0, gate.right.z.abs() * hw + 1.0),
+                };
+                if !view.sees(gate_bounds, gate_reach) {
+                    continue;
+                }
+                let active = gi == sim.next_gate_idx;
+                let gyaw = gate.fwd.x.atan2(gate.fwd.z);
+                let gm = M4::translate(gate.pos).mul(M4::rot_y(gyaw)).mul(M4::scale(v3(
+                    (gate.width + 1.0) / 16.8,
+                    1.0,
+                    1.0,
+                )));
+                self.set_f32(self.locs.emissive, if active { 0.48 } else { 0.02 });
+                self.draw_raw(
+                    gate_mesh,
+                    gate_tris,
+                    white,
+                    if active { rgb(0x55E1B3) } else { rgb(0x87939F) },
+                    gm,
+                );
             }
-            let active = gi == next_gate && sim.effective_mode() == crate::economy::RaceMode::CheckpointRush;
-            let gyaw = gate.fwd.x.atan2(gate.fwd.z);
-            let gm = M4::translate(gate.pos).mul(M4::rot_y(gyaw));
-            self.set_f32(self.locs.emissive, if active { 0.48 } else { 0.12 });
-            self.draw_raw(
-                gate_mesh,
-                gate_tris,
-                white,
-                if active { rgb(0x34D399) } else { rgb(0xFACC15) },
-                gm,
-            );
+            self.set_f32(self.locs.emissive, 0.0);
         }
-        self.set_f32(self.locs.emissive, 0.0);
 
         // 3. Spinning Gold Apex Coins
         let coin_mesh = self.coin_mesh.mesh;
         let coin_tris = self.coin_mesh.tris;
-        let coin_cull_sq = if self.handheld_mode { 34.0 * 34.0 } else { 100.0 * 100.0 };
+        let coin_reach = if self.handheld_mode { 39.0 } else { 100.0 };
         self.set_f32(self.locs.emissive, 0.32);
         for (ci, coin) in sim.track.coins.iter().enumerate() {
-            if sim.coin_taken[ci] || coin.pos.xz_dist_sq(self.cam_pos) > coin_cull_sq {
+            let bounds = Bounds {
+                center: coin.pos,
+                half: v3(0.72, 0.90, 0.72),
+            };
+            if sim.coin_taken[ci] || !view.sees(bounds, coin_reach) {
                 continue;
             }
             let bob = (time_s * 3.8 + ci as f32).sin() * 0.14;
@@ -1742,20 +1923,25 @@ impl Renderer3D {
         self.set_f32(self.locs.emissive, 0.0);
 
         // 4. Racers (Player, AI, and translucent PB Ghost)
-        let racer_cull_sq = if self.handheld_mode {
-            115.0 * 115.0
-        } else {
-            200.0 * 200.0
-        };
+        let racer_reach = if self.handheld_mode { 115.0 } else { 200.0 };
+        let mut shadows = Vec::with_capacity(sim.racers.len());
         for (ri, r) in sim.racers.iter().enumerate() {
-            if r.eliminated || r.pos.xz_dist_sq(self.cam_pos) > racer_cull_sq {
+            let bounds = Bounds {
+                center: r.pos + v3(0.0, 1.0, 0.0),
+                half: v3(2.6, 1.8, 2.6),
+            };
+            if r.eliminated || (ri > 0 && !view.sees(bounds, racer_reach)) {
                 continue;
             }
             // A rival between the camera and the player would fill the screen; skip it.
             if ri > 0 && r.pos.xz_dist_sq(self.cam_pos) < 5.0 * 5.0 {
                 continue;
             }
-            let world = M4::translate(r.pos).mul(M4::rot_y(r.visual_yaw)).mul(M4::rot_z(r.roll));
+            let road = road_pose(&sim.track, r);
+            if r.style != AiStyle::Ghost {
+                shadows.push(road);
+            }
+            let world = road.mul(M4::rot_z(r.roll));
             let glow = if r.nitro_active_t > 0.0 {
                 1.0
             } else if r.mini_boost_t > 0.0 || r.pad_boost_t > 0.0 {
@@ -1779,12 +1965,13 @@ impl Renderer3D {
                 r.drs_active,
                 r.style == AiStyle::Ghost,
                 fast_ai_lod,
+                false,
             );
         }
 
         // 5. Single-draw batched Skidmarks + Sleek Sparks + Smoke Puffs!
         let cam_up = V3::UP;
-        self.draw_fx_batch(sim, cam_right, cam_up, frame_dt);
+        self.draw_fx_batch(sim, &shadows, cam_right, cam_up, frame_dt);
 
         self.end_pass(fb_w, fb_h);
     }
@@ -1796,7 +1983,7 @@ impl Renderer3D {
         reg: &Registry,
         kart: &KartInstance,
         orbit_yaw: f32,
-        time_s: f32,
+        _time_s: f32,
         cam: ShowCam,
         vp_x: i32,
         vp_y: i32,
@@ -1810,13 +1997,13 @@ impl Renderer3D {
         if self.baked.is_none() {
             let sh = reg.track("shanghai_bund");
             let geom = TrackGeom::build(sh, reg.kit(&sh.kit));
-            self.ensure_track_baked(reg, sh, &geom);
+            self.ensure_track_baked(reg, sh, &geom, false);
         }
 
         let frame_right = cam.x < 0.0;
         let eye = v3(cam.x, cam.y, cam.dist);
         let tgt = v3(cam.x * 0.90, cam.tgt_y, 0.0);
-        self.begin_pass(eye, tgt, cam.fov, vp_x, vp_y, vp_w, vp_h, rgb(0xBFE5FA), 90.0, 260.0);
+        self.begin_pass(eye, tgt, cam.fov, vp_x, vp_y, vp_w, vp_h, rgb(0xE4CBBB), 28.0, 170.0);
 
         let white = self.white_tex.tex;
         // Bund waterfront granite plaza & turntable
@@ -1851,17 +2038,14 @@ impl Renderer3D {
             ],
             kart.clunker,
             kart_world,
-            time_s * 1.6,
-            (time_s * 0.9).sin() * 0.25,
             0.0,
-            if !kart.clunker {
-                0.45 + 0.18 * (time_s * 6.0).sin()
-            } else {
-                0.0
-            },
+            0.0,
+            0.0,
+            0.0,
             false,
             false,
             false,
+            true,
         );
 
         self.end_pass(fb_w, fb_h);
@@ -1931,10 +2115,10 @@ pub struct ShowCam {
 impl ShowCam {
     /// Lobby: kart standing on the plaza at the lower right.
     pub const LOBBY: ShowCam = ShowCam {
-        x: -2.25,
-        y: 1.9,
-        tgt_y: 1.55,
-        dist: 7.9,
+        x: -1.78,
+        y: 2.1,
+        tgt_y: 1.02,
+        dist: 6.65,
         fov: 38.0,
     };
     /// Garage: kart centred on the turntable.

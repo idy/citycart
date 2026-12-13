@@ -53,6 +53,7 @@ const SEED_GLYPHS: &[&str] = &[
     "巅峰 报废 换币 买车 升级 已满级 金币不足 不可报废最后一台车 换胎完成 进站换胎中 未进站罚时 排位赛 正赛",
     "小喷 双喷 断位漂移 拖漂 贴墙漂 尾流加速 起步超级喷 氮气推进 完赛 冠军 银牌 铜牌 金牌 新纪录 语言 暂停 继续 重开 返回",
     "小黄车押金 豆腐店 速度 漂移 集气 氮气 里程 剩余 确认 返回 切换 旋转 考核通过 水杯 辅助 开关 积分榜 下一轮",
+    "反打方向回正 绿灯时按油门 松开再点油门 震动反馈",
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:/-+%!?()[]#·×✓⚠",
 ];
 
@@ -195,31 +196,29 @@ pub fn draw_sky_backdrop(top: Color, horizon: Color, time_s: f32) {
     }
 }
 
-/// Anime radial boost speedlines around screen edges when Nitro / Double-Boost / DRS is firing!
+/// Short speed streaks stream past the sides during a boost.
 pub fn draw_speedlines(intensity: f32, time_s: f32, accent: Color) {
     if intensity <= 0.05 {
         return;
     }
-    let a = (intensity.clamp(0.0, 1.0) * 0.65 * 255.0) as u8;
-    let col = Color { a, ..accent };
     let cx = W * 0.5;
     let cy = H * 0.48;
-    let rays = 26usize;
     unsafe {
-        for i in 0..rays {
-            let ang = (i as f32 / rays as f32) * std::f32::consts::TAU + (time_s * 12.0).floor() * 0.17;
-            // Only the screen's outer ring, never across the track or sky.
-            let r0 = 262.0 + ((i * 37) % 48) as f32;
-            let r1 = 420.0;
-            let p0 = Vector2 {
-                x: cx + ang.cos() * r0,
-                y: cy + ang.sin() * r0,
-            };
-            let p1 = Vector2 {
-                x: cx + ang.cos() * r1,
-                y: cy + ang.sin() * r1,
-            };
-            ffi::DrawLineEx(p0, p1, 2.2, col);
+        for i in 0..18 {
+            let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+            let lane = ((i * 19) % 31) as f32 / 30.0;
+            let phase = (time_s * (2.5 + lane * 1.5) + i as f32 * 0.37).fract();
+            let x = side;
+            let y = (lane - 0.45) * 1.35;
+            let r0 = 218.0 + 124.0 * phase;
+            let r1 = r0 + 13.0 + 36.0 * phase;
+            let alpha = intensity * 0.52 * (4.0 * phase * (1.0 - phase));
+            ffi::DrawLineEx(
+                Vector2 { x: cx + x * r0, y: cy + y * r0 },
+                Vector2 { x: cx + x * r1, y: cy + y * r1 },
+                1.0 + phase,
+                with_alpha(accent, alpha),
+            );
         }
     }
 }

@@ -26,7 +26,7 @@ import cclib as L  # noqa: E402
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT_DIR = os.path.abspath(argv[0]) if argv else os.path.join(L.ASSETS, "vehicles", "tofu86")
 
-HI = dict(name="body.glb", wheel_seg=14, arch_seg=18, flare_steps=10, body_bevel_segs=2, tube_sides=6,
+HI = dict(name="body.glb", wheel_seg=18, arch_seg=18, flare_steps=10, body_bevel_segs=2, tube_sides=6,
           torus_seg=14, torus_mseg=4, cup_seg=10, detail=True, beam_bevel=1, pod_segs=1)
 LITE = dict(name="body_lite.glb", wheel_seg=10, arch_seg=10, flare_steps=5, body_bevel_segs=1, tube_sides=4,
             torus_seg=10, torus_mseg=3, cup_seg=8, detail=False, beam_bevel=0, pod_segs=1)
@@ -63,7 +63,7 @@ def materials():
     M["rubber"] = L.mat("Trim_Rubber", L.hexc("#0F1115"), 0.0, 0.65)
     M["interior"] = L.mat("Cabin_Dark", L.hexc("#2A2E36"), 0.05, 0.60)
     M["seat"] = L.mat("Seat_Red", L.hexc("#C8282E"), 0.0, 0.55)
-    M["glass"] = L.mat("Glass_Tint", L.hexc("#1F3346"), 0.35, 0.08, coat=1.0)
+    M["glass"] = L.mat("Glass_Tint", L.hexc("#294457"), 0.35, 0.08, coat=1.0)
     M["tire"] = L.mat("Tire_Rubber", L.hexc("#1B1D21"), 0.0, 0.78)
     M["gold"] = L.mat("Rim_Gold", L.hexc("#E8B530"), 0.85, 0.25)
     M["barrel"] = L.mat("Rim_Barrel", L.hexc("#3A3F48"), 0.75, 0.30)
@@ -72,6 +72,8 @@ def materials():
     M["chrome"] = L.mat("Chrome", L.hexc("#D5DBE2"), 0.95, 0.15)
     M["lamp"] = L.mat("Headlamp", L.hexc("#FFF6D8"), 0.0, 0.08, emission=L.hexc("#FFF1C4"), strength=3.0)
     M["amber"] = L.mat("Amber_Lamp", L.hexc("#FFA51F"), 0.0, 0.15, emission=L.hexc("#FF9A10"), strength=1.5)
+    M["tail"] = L.mat("Tail_Coral", L.hexc("#F44C4A"), 0.0, 0.19, emission=L.hexc("#FF362F"), strength=1.3)
+    M["aero"] = L.mat("Diffuser_Graphite", L.hexc("#353E4A"), 0.15, 0.43)
     M["cup"] = L.mat("Paper_Cup", L.hexc("#FFFFFF"), 0.0, 0.50)
     M["water"] = L.mat("Cup_Water", L.hexc("#5CC8F5"), 0.0, 0.05)
     M["decal"] = L.tex_mat("Tofu86_Decals", decal_image(), roughness=0.3)
@@ -107,15 +109,19 @@ def decal_image():
         def X(a, b):
             return (256 - b, 256 - a) if flip else (a, b)
         a, b = X(3, 92)
-        fill(a, b, y0 + 3, y1 - 3, "#8D97A3")           # chrome surround
+        fill(a, b, y0 + 3, y1 - 3, "#54616C")
         a, b = X(5, 24)
-        fill(a, b, y0 + 5, y1 - 5, "#FF9E1B")            # amber turn
+        fill(a, b, y0 + 7, y1 - 7, "#E88524")
         a, b = X(25, 78)
-        fill(a, b, y0 + 5, y1 - 5, "#D61F26")            # red tail
-        a, b = X(27, 76)
-        fill(a, b, y0 + 9, y0 + 15, "#FF6A5C")           # bright lens band
+        fill(a, b, y0 + 5, y1 - 5, "#7F2732")
+        # Paired light pipes wrap toward the number plate. Keep strong contrast at racing distance.
+        for x in range(28, 75):
+            a, b = X(x, x + 1)
+            climb = (x - 28) // 10
+            fill(a, b, y0 + 8 + climb, y0 + 13 + climb, "#FF7060")
+            fill(a, b, y0 + 17 + climb, y0 + 21 + climb, "#EC4643")
         a, b = X(79, 90)
-        fill(a, b, y0 + 5, y1 - 5, "#E9ECEF")            # reverse lamp
+        fill(a, b, y0 + 9, y1 - 9, "#D8E6E8")
     # plate in the centre of the garnish
     fill(84 + 6, 172 - 6, y0 + 2, y1 - 2, "#F2F1E6")
     fill(84 + 6, 172 - 6, y0 + 2, y0 + 3, "#2E7D4F")
@@ -291,6 +297,25 @@ def door(q, M, side):
     return L.finish(o, split=40)
 
 
+def roof(q, M, base, crown):
+    slices = ((-0.055, 0.420, -0.008), (0.015, 0.451, 0.0),
+              (0.33, 0.452, 0.0), (0.465, 0.404, -0.012))
+    return L.loft("Roof_Panel", [
+        [(-width, y, base), (width, y, base), (width, y, crown + drop - 0.028),
+         (0.63 * width, y, crown + drop), (-0.63 * width, y, crown + drop),
+         (-width, y, crown + drop - 0.028)]
+        for y, width, drop in slices
+    ], M["paint"], split=38 if q["detail"] else 41)
+
+
+def lower_aero(name, profiles, M):
+    return L.loft(name, [
+        [(-width, y, base + 0.035), (-width * 0.80, y, base), (width * 0.80, y, base),
+         (width, y, base + 0.035), (width * 0.92, y, crown), (-width * 0.92, y, crown)]
+        for y, width, base, crown in profiles
+    ], M["aero"], split=37)
+
+
 def build(q):
     L.reset()
     M = materials()
@@ -323,8 +348,7 @@ def build(q):
     zr0, zr1 = 1.02, 1.075   # roof underside / top
     ws_base = (-0.30, belt(-0.30))
     ws_top = (-0.035, zr0 + 0.01)
-    gh.append(L.box("Roof", (0, 0.205, (zr0 + zr1) / 2), (2 * (side_x(zr0) + 0.01), 0.52, zr1 - zr0), M["paint"],
-                    bev=0.022, segs=q["body_bevel_segs"]))
+    gh.append(roof(q, M, zr0, zr1))
     for side in (-1, 1):
         sx = side
         # A-pillar (white)
@@ -404,7 +428,9 @@ def build(q):
     if q["detail"]:
         for gz in (0.443, 0.467):
             fr.append(L.box(f"GrilleSlat_{gz}", (0, -1.075, gz), (0.58, 0.008, 0.008), M["black"]))
-    fr.append(L.box("ChinLip", (0, -1.04, 0.16), (1.22, 0.16, 0.035), M["black"], bev=0.012 if q["detail"] else 0))
+    fr.append(lower_aero("Front_Splitter", (
+        (-1.14, 0.51, 0.145, 0.185), (-1.068, 0.615, 0.143, 0.204), (-0.954, 0.593, 0.155, 0.235),
+    ), M))
     for side in (() if ai else (-1, 1)):
         fr.append(L.box(f"Canard_{side}", (side * 0.58, -1.02, 0.25), (0.10, 0.10, 0.02), M["black"], rot=(0, side * 0.35, 0), bev=0.005 if q["detail"] else 0))
     L.join("Front_Fascia", fr, root)
@@ -412,11 +438,16 @@ def build(q):
     # ---------------- rear: garnish, exhausts, diffuser
     rr = []
     rr.append(L.box("TailGarnish", (0, 1.042, 0.555), (1.02, 0.03, 0.15), M["black"], bev=0.01 if q["detail"] else 0))
+    if ai:
+        for side in (-1, 1):
+            rr.append(L.box(f"Tail_Lens_{side}", (side * 0.335, 1.061, 0.563), (0.275, 0.019, 0.076), M["tail"]))
     for side in (-1, 1):
         rr.append(L.cyl(f"Exhaust_{side}", (side * 0.26, 1.055, 0.215), 0.042, 0.12, M["chrome"], verts=10 if q["detail"] else 6, axis="Y"))
         if not ai:
             rr.append(L.cyl(f"ExhaustIn_{side}", (side * 0.26, 1.112, 0.215), 0.030, 0.008, M["rubber"], verts=10 if q["detail"] else 6, axis="Y"))
-    rr.append(L.box("Diffuser", (0, 0.99, 0.165), (0.80, 0.14, 0.03), M["black"]))
+    rr.append(lower_aero("Rear_Diffuser", (
+        (0.925, 0.52, 0.149, 0.252), (1.025, 0.565, 0.136, 0.278), (1.095, 0.51, 0.154, 0.245),
+    ), M))
     if q["detail"]:
         for fx in (-0.18, 0.0, 0.18):
             rr.append(L.box(f"DiffFin_{fx}", (fx, 1.02, 0.19), (0.015, 0.10, 0.06), M["black"]))

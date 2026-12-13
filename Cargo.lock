@@ -74,7 +74,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "citycart"
 version = "0.3.0"
 dependencies = [
- "gizlet-device-input",
+ "gizlet-device-input 2.1.0",
  "gltf",
  "libc",
  "raylib-sys",
@@ -137,6 +137,16 @@ dependencies = [
 name = "gizlet-device-input"
 version = "2.0.0"
 source = "git+https://github.com/gizlet/device-input?tag=v2.0.0#3064680d63a1ab5577cecf3349faa5725e37b79e"
+dependencies = [
+ "libc",
+ "raylib-sys",
+ "serde_json",
+]
+
+[[package]]
+name = "gizlet-device-input"
+version = "2.1.0"
+source = "git+https://github.com/gizlet/device-input?tag=v2.1.0#fa2b3626ebbae174829ede3bf3805324e5bbbe85"
 dependencies = [
  "libc",
  "raylib-sys",
@@ -332,7 +342,7 @@ name = "rayui"
 version = "0.5.1"
 source = "git+https://github.com/gizlet/rayui?tag=v0.5.1#0aaa86bf6749574ba9909610b792a72e0611dd00"
 dependencies = [
- "gizlet-device-input",
+ "gizlet-device-input 2.0.0",
  "libc",
  "raylib-sys",
  "ttf-parser",
