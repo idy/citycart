@@ -2,6 +2,7 @@
 """Validates CityCart asset registries (vehicles, parts, buildings, tracks) against
 the schema and triangle/node contracts in gizlet/citycart."""
 import json
+import math
 import os
 import struct
 import sys
@@ -182,9 +183,21 @@ t_count = 0
 for track_toml in sorted((ROOT / "assets" / "tracks").glob("*/track.toml")):
     t_count += 1
     tspec = tomllib.loads(track_toml.read_text(encoding="utf-8"))
-    if len(tspec.get("points", [])) < 6:
-        fail(f"track {tspec['id']} needs at least 6 spline control points")
-    print(f"OK track    {tspec['id']:20s}: {len(tspec['points'])} pts, {len(tspec.get('checkpoints', []))} gates")
+    if tspec["is_lab"]:
+        dims = tspec.get("arena_size", [])
+        if not isinstance(dims, list) or len(dims) != 2 or not all(
+            isinstance(m, (int, float)) and math.isfinite(m) and m > 2 for m in dims
+        ):
+            fail(f"practice arena {tspec['id']} needs a width and length greater than 2 m")
+            continue
+        if any(tspec.get(key) for key in ("points", "checkpoints", "boost_pads", "drs_zones")):
+            fail(f"practice arena {tspec['id']} has circuit-only features")
+        print(f"OK arena    {tspec['id']:20s}: {dims[0]:g} × {dims[1]:g} m")
+    else:
+        points = tspec.get("points", [])
+        if len(points) < 6:
+            fail(f"track {tspec['id']} needs at least 6 spline control points")
+        print(f"OK track    {tspec['id']:20s}: {len(points)} pts, {len(tspec.get('checkpoints', []))} gates")
 if t_count < 2:
     fail(f"expected at least 2 seed tracks, found {t_count}")
 

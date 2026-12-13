@@ -9,7 +9,7 @@
 - **Master 120 Hz PopKart Drift Tech**: Pull off clean corner drifts, counter-steer mini-boosts, chained double-boosts, straight-line cut-drifts, continuous N2O drag-drifts, and high-speed wall slides.
 - **Seven Race Modes**:
   1. **Street Race**: The Quick Race: 4 karts, 3 laps, you start last against KAI, MAX and LEO.
-  2. **Drift Lab**: Zero-penalty proving ground with live telemetry and 6 technique challenge cards.
+  2. **Drift Lab**: A 220 × 200 m open pad with live slip-angle and boost feedback for free practice.
   3. **Time Attack**: 2-lap sprint against Bronze, Silver, Gold, and Personal Best ghost racers.
   4. **Checkpoint Rush**: Countdown survival through glowing neon gates — boost across to trigger **Hot Gate** time, N2O, and coin combos.
   5. **Knockout Race**: 4-kart 3-lap elimination where 4th place drops out every lap until a 1v1 finale.

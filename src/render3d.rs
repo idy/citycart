@@ -13,7 +13,7 @@ use crate::glb::{
 use crate::m3::{color_f32, parse_hex_color, rgb, v3, wrap_angle, M4, V3};
 use crate::registry::{Registry, TrackDef};
 use crate::sim::{grid_lat, grid_s, AiStyle, BoostFxKind, Particle, ParticleKind, RaceSession, Racer};
-use crate::track::TrackGeom;
+use crate::track::{PracticeArena, TrackGeom};
 use raylib_sys::{self as ffi, Color, RenderTexture2D, Shader, Texture2D};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CString;
@@ -178,6 +178,7 @@ pub struct BakedTrack3D {
     pub road_mesh: Option<GpuMesh>,
     pub road_tex: Option<OwnedTexture>,
     pub ground_mesh: Option<GpuMesh>,
+    ground_tex: Option<OwnedTexture>,
     /// Roadside props cut into PROP_CHUNK_M stretches so far ones can be culled.
     props_chunks: Vec<(Bounds, GpuMesh)>,
     /// Buildings and props share a draw per stretch. Landmarks retain a longer sightline.
@@ -698,6 +699,97 @@ fn push_box(m: &mut CpuMesh, center: V3, half: V3, col: [u8; 4]) {
     );
 }
 
+fn push_flat_rect(mesh: &mut CpuMesh, x: [f32; 2], z: [f32; 2], y: f32, color: [u8; 4]) {
+    let uv = |x, z| [x / 14.0, z / 14.0];
+    push_quad_uv(
+        mesh,
+        v3(x[0], y, z[0]),
+        v3(x[0], y, z[1]),
+        v3(x[1], y, z[1]),
+        v3(x[1], y, z[0]),
+        V3::UP,
+        [uv(x[0], z[0]), uv(x[0], z[1]), uv(x[1], z[1]), uv(x[1], z[0])],
+        color,
+    );
+}
+
+fn make_practice_ground(arena: PracticeArena) -> Option<GpuMesh> {
+    let mut mesh = CpuMesh::default();
+    let w = arena.half_width;
+    let l = arena.half_length;
+    push_flat_rect(
+        &mut mesh,
+        [-w - 320.0, w + 320.0],
+        [-l - 320.0, l + 320.0],
+        -0.32,
+        [108, 132, 115, 255],
+    );
+    push_flat_rect(&mut mesh, [-w, w], [-l, l], -0.08, [77, 85, 95, 255]);
+
+    // The whole pad is driveable. Fine slab joints give a reference for speed
+    // and angle without suggesting a route or blocking a line through the pad.
+    let columns = (w / 10.0).ceil().clamp(1.0, 32.0) as usize;
+    let rows = (l / 10.0).ceil().clamp(1.0, 32.0) as usize;
+    let dx = w * 2.0 / columns as f32;
+    let dz = l * 2.0 / rows as f32;
+    for row in 0..rows {
+        let z = -l + row as f32 * dz;
+        for column in 0..columns {
+            let x = -w + column as f32 * dx;
+            let grain = ((column * 7 + row * 11 + column * row * 3) % 5) as u8;
+            push_flat_rect(
+                &mut mesh,
+                [x + 0.065, x + dx - 0.065],
+                [z + 0.065, z + dz - 0.065],
+                0.0,
+                [99 + grain, 107 + grain, 116 + grain, 255],
+            );
+        }
+    }
+
+    // Low safety walls and reflectors make the boundary readable in both
+    // directions. Their inner faces sit exactly on the arena extents.
+    let wall = [54, 69, 84, 255];
+    let cap = [117, 138, 149, 255];
+    let post = [77, 95, 109, 255];
+    let reflector = [255, 191, 88, 255];
+    let edge_paint = [182, 146, 94, 255];
+    for along_x in [true, false] {
+        let (span, edge) = if along_x { (w, l) } else { (l, w) };
+        let axes = |along, y, across| {
+            if along_x {
+                v3(along, y, across)
+            } else {
+                v3(across, y, along)
+            }
+        };
+        let posts = (span / 6.0).ceil().clamp(1.0, 54.0) as usize;
+        for side in [-1.0, 1.0] {
+            let center = side * (edge + 0.24);
+            let stripe = [side * (edge - 1.30), side * (edge - 0.96)];
+            let stripe = [stripe[0].min(stripe[1]), stripe[0].max(stripe[1])];
+            if along_x {
+                push_flat_rect(&mut mesh, [-span + 1.3, span - 1.3], stripe, 0.022, edge_paint);
+            } else {
+                push_flat_rect(&mut mesh, stripe, [-span + 1.3, span - 1.3], 0.023, edge_paint);
+            }
+            push_box(&mut mesh, axes(0.0, 0.30, center), axes(span, 0.50, 0.24), wall);
+            push_box(&mut mesh, axes(0.0, 0.80, center), axes(span, 0.055, 0.24), cap);
+            for i in 0..posts {
+                let along = ((i as f32 + 0.5) / posts as f32 * 2.0 - 1.0) * span;
+                push_box(&mut mesh, axes(along, 0.41, center), axes(0.21, 0.61, 0.24), post);
+                push_box(
+                    &mut mesh,
+                    axes(along, 0.69, side * (edge - 0.006)),
+                    axes(0.54, 0.105, 0.009),
+                    reflector,
+                );
+            }
+        }
+    }
+    mesh.upload()
+}
+
 fn push_corner_board(mesh: &mut CpuMesh, pole: V3, right: V3, up: V3, face: V3, turn: f32) {
     let panel = pole + up * 1.38;
     let local = |x, y| panel + right * x + up * y;
@@ -841,6 +933,9 @@ fn make_shadow_disc() -> GpuMesh {
 }
 
 fn road_pose(track: &TrackGeom, racer: &Racer) -> M4 {
+    if track.arena.is_some() {
+        return M4::translate(v3(racer.pos.x, 0.0, racer.pos.z)).mul(M4::rot_y(racer.visual_yaw));
+    }
     let segment = track.sample(racer.s);
     let delta = racer.pos - segment.pos;
     let n = segment.up;
@@ -948,6 +1043,36 @@ fn make_white_tex() -> OwnedTexture {
         };
         let tex = ffi::LoadTextureFromImage(img);
         OwnedTexture { tex }
+    }
+}
+
+fn make_practice_tex() -> Option<OwnedTexture> {
+    const SIDE: usize = 128;
+    let mut pixels = vec![255u8; SIDE * SIDE * 4];
+    let mut grain = 0x3AA2_F8D9u32;
+    for (i, texel) in pixels.chunks_exact_mut(4).enumerate() {
+        grain = grain.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let (x, y) = (i % SIDE, i / SIDE);
+        if !(62..66).contains(&x) || !(62..66).contains(&y) {
+            texel[..3].fill(217 + ((grain >> 26) / 2) as u8);
+        }
+    }
+    unsafe {
+        let img = ffi::Image {
+            data: pixels.as_mut_ptr().cast(),
+            width: SIDE as i32,
+            height: SIDE as i32,
+            mipmaps: 1,
+            format: ffi::PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 as i32,
+        };
+        let mut tex = ffi::LoadTextureFromImage(img);
+        if tex.id == 0 {
+            return None;
+        }
+        ffi::GenTextureMipmaps(&mut tex);
+        ffi::SetTextureFilter(tex, ffi::TextureFilter::TEXTURE_FILTER_TRILINEAR as i32);
+        ffi::SetTextureWrap(tex, ffi::TextureWrap::TEXTURE_WRAP_REPEAT as i32);
+        Some(OwnedTexture { tex })
     }
 }
 
@@ -1165,6 +1290,24 @@ impl Renderer3D {
             .as_ref()
             .is_some_and(|b| b.track_id == track.id && b.city_gp == city_gp)
         {
+            return;
+        }
+        if let Some(arena) = track.arena {
+            let kit = reg.kit(&def.kit);
+            self.baked = Some(BakedTrack3D {
+                track_id: track.id.clone(),
+                city_gp,
+                road_mesh: None,
+                road_tex: None,
+                ground_mesh: make_practice_ground(arena),
+                ground_tex: make_practice_tex(),
+                props_chunks: Vec::new(),
+                building_chunks: Vec::new(),
+                palette_tex: load_texture_file(&kit.dir.join(&kit.palette)),
+                sky_top: parse_hex_color(&def.sky_top),
+                sky_horizon: parse_hex_color(&def.sky_horizon),
+                fog_color: parse_hex_color(&def.fog_color),
+            });
             return;
         }
         let mut road = CpuMesh::default();
@@ -1542,6 +1685,7 @@ impl Renderer3D {
             road_mesh: road.upload(),
             road_tex,
             ground_mesh: ground.upload(),
+            ground_tex: None,
             props_chunks,
             building_chunks,
             palette_tex,
@@ -2162,6 +2306,7 @@ impl Renderer3D {
         // 1. Static Ground, Textured Road, Props & Facade-Mapped City Chunks
         if let Some(baked) = &self.baked {
             let ground = baked.ground_mesh.as_ref().map(|g| (g.mesh, g.tris));
+            let ground_tex = baked.ground_tex.as_ref().map(|t| t.tex).unwrap_or(white);
             let road = baked.road_mesh.as_ref().map(|g| (g.mesh, g.tris));
             let rtex = baked.road_tex.as_ref().map(|t| t.tex).unwrap_or(white);
             let pal = baked.palette_tex.as_ref().map(|t| t.tex).unwrap_or(white);
@@ -2184,7 +2329,7 @@ impl Renderer3D {
                 .collect();
 
             if let Some((m, t)) = ground {
-                self.draw_raw(m, t, white, rgb(0xFFFFFF), M4::IDENTITY);
+                self.draw_raw(m, t, ground_tex, rgb(0xFFFFFF), M4::IDENTITY);
             }
             if let Some((m, t)) = road {
                 self.draw_raw(m, t, rtex, rgb(0xFFFFFF), M4::IDENTITY);

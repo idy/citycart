@@ -9,7 +9,7 @@
 //! - `CITYCART_WINDOW=WxH`: desktop window size (default 1024x768).
 //! - `CITYCART_MUTE=1`: disable audio.
 //! - `CITYCART_AUTOPILOT=1`: AI drives the player kart.
-//! - `CITYCART_CAPTURE=FILE.png` + `CITYCART_SCENE=title|modes|grid|race|boost|impact|garage|style|dealer|rush|f1|license|pause|result|stamp`:
+//! - `CITYCART_CAPTURE=FILE.png` + `CITYCART_SCENE=title|modes|grid|race|boost|impact|lab|lab-drift|garage|style|dealer|rush|f1|license|pause|result|stamp`:
 //!   render one deterministic hidden-window frame to PNG and exit.
 //! - `CITYCART_PROFILE_FRAMES=N`: benchmark N autopilot race frames and print 3D stats.
 
@@ -138,6 +138,22 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
         }
         "grid" => {
             app.start_race(RaceMode::StreetRace, "shanghai_bund", None, None);
+            return 4;
+        }
+        "lab" | "lab-drift" => {
+            app.start_race(RaceMode::DriftLab, "drift_lab", None, None);
+            if scene == "lab-drift" {
+                if let Some(sim) = &mut app.sim {
+                    let gas = RaceInput { throttle: true, ..RaceInput::default() };
+                    for _ in 0..145 {
+                        sim.step(gas, &app.reg);
+                    }
+                    let turn = RaceInput { drift: true, steer: 1, ..gas };
+                    for _ in 0..40 {
+                        sim.step(turn, &app.reg);
+                    }
+                }
+            }
             return 4;
         }
         "boost" | "impact" => {

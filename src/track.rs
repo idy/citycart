@@ -52,9 +52,22 @@ pub struct BuildingPlacement {
     pub chunk_idx: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PracticeArena {
+    pub half_width: f32,
+    pub half_length: f32,
+}
+
+impl PracticeArena {
+    pub fn spawn(self) -> V3 {
+        v3(0.0, 0.0, -self.half_length * 0.55)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TrackGeom {
     pub id: String,
+    pub arena: Option<PracticeArena>,
     pub segs: Vec<TrackSeg>,
     pub total_len: f32,
     pub seg_step: f32,
@@ -85,6 +98,25 @@ fn hash_u32(mut x: u32) -> u32 {
 
 impl TrackGeom {
     pub fn build(def: &TrackDef, kit: &BuildingKitDef) -> Self {
+        if def.is_lab {
+            let [width, length] = def.arena_size.unwrap_or([220.0, 200.0]);
+            return Self {
+                id: def.id.clone(),
+                arena: Some(PracticeArena {
+                    half_width: width * 0.5,
+                    half_length: length * 0.5,
+                }),
+                segs: Vec::new(),
+                total_len: 0.0,
+                seg_step: 0.0,
+                drs_ranges: Vec::new(),
+                pit_range: (0.0, 0.0, 0.0),
+                gates: Vec::new(),
+                boost_pads: Vec::new(),
+                coins: Vec::new(),
+                buildings: Vec::new(),
+            };
+        }
         let n = def.points.len();
         let sub = 24usize;
         let mut raw_pts = Vec::with_capacity(n * sub);
@@ -252,7 +284,7 @@ impl TrackGeom {
                         scale: 1.0,
                         chunk_idx,
                     });
-                } else if !def.is_lab {
+                } else {
                     // Trackside racing sponsor banner board along sidewalk edge
                     buildings.push(BuildingPlacement {
                         block_id: "barrier_neon".into(),
@@ -297,6 +329,7 @@ impl TrackGeom {
 
         TrackGeom {
             id: def.id.clone(),
+            arena: None,
             segs,
             total_len,
             seg_step,
@@ -388,9 +421,9 @@ mod tests {
     use crate::registry::Registry;
 
     #[test]
-    fn builds_both_seed_tracks_with_valid_splines() {
+    fn builds_racing_circuits_with_valid_splines() {
         let reg = Registry::load().unwrap();
-        for t in &reg.tracks {
+        for t in reg.tracks.iter().filter(|track| !track.is_lab) {
             let geom = TrackGeom::build(t, reg.kit(&t.kit));
             assert!(geom.total_len > 400.0, "track {} too short", t.id);
             assert!(geom.segs.len() > 150);
@@ -400,5 +433,16 @@ mod tests {
             assert!((idx as i32 - 10).abs() <= 1);
             assert!((lat - 3.0).abs() < 0.4, "lat={lat} seg={:?}", seg.pos);
         }
+    }
+
+    #[test]
+    fn practice_arena_has_no_circuit_geometry_or_pickups() {
+        let reg = Registry::load().unwrap();
+        let def = reg.track("drift_lab");
+        let geom = TrackGeom::build(def, reg.kit(&def.kit));
+        let arena = geom.arena.unwrap();
+        assert!(arena.half_width >= 100.0 && arena.half_length >= 90.0);
+        assert!(geom.segs.is_empty() && geom.coins.is_empty());
+        assert!(geom.gates.is_empty() && geom.boost_pads.is_empty());
     }
 }

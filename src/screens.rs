@@ -180,6 +180,9 @@ pub struct App {
 }
 
 fn outline_points(g: &TrackGeom) -> Vec<(f32, f32)> {
+    if g.arena.is_some() {
+        return Vec::new();
+    }
     let pts: Vec<(f32, f32)> = g.segs.iter().step_by(3).map(|s| (s.pos.x, s.pos.z)).collect();
     let (mut x0, mut x1, mut z0, mut z1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
     for &(x, z) in &pts {
@@ -573,14 +576,17 @@ impl App {
             self.mode_sel = (self.mode_sel + 1) % n;
             self.moved();
         }
-        let tracks = self.reg.tracks.len();
-        if c.nav(Button::Left) || c.pressed(Button::L1) {
-            self.track_sel = (self.track_sel + tracks - 1) % tracks;
-            self.moved();
-        }
-        if c.nav(Button::Right) || c.pressed(Button::R1) {
-            self.track_sel = (self.track_sel + 1) % tracks;
-            self.moved();
+        let mode = RaceMode::ALL[self.mode_sel];
+        let tracks = self.reg.tracks.iter().take_while(|track| !track.is_lab).count();
+        if mode != RaceMode::DriftLab && tracks > 1 {
+            if c.nav(Button::Left) || c.pressed(Button::L1) {
+                self.track_sel = (self.track_sel + tracks - 1) % tracks;
+                self.moved();
+            }
+            if c.nav(Button::Right) || c.pressed(Button::R1) {
+                self.track_sel = (self.track_sel + 1) % tracks;
+                self.moved();
+            }
         }
         if c.pressed(Button::B) {
             self.audio.ui(Ui::Back);
@@ -589,7 +595,6 @@ impl App {
         }
         if c.pressed(Button::A) || c.pressed(Button::Start) {
             self.audio.ui(Ui::Ok);
-            let mode = RaceMode::ALL[self.mode_sel];
             let tid = if mode == RaceMode::DriftLab {
                 "drift_lab".to_string()
             } else {
@@ -1573,6 +1578,7 @@ impl App {
         }
 
         let mode = RaceMode::ALL[self.mode_sel];
+        let choose_circuit = mode != RaceMode::DriftLab && self.reg.tracks.iter().filter(|track| !track.is_lab).count() > 1;
         let ti = if mode == RaceMode::DriftLab {
             self.reg
                 .tracks
@@ -1590,7 +1596,7 @@ impl App {
             let name = if zh { &track.name_zh } else { &track.name };
             ui::slant(x + 12.0, y + 10.0, w - 24.0, 32.0, rgb(0x0E1730), rgb(0x0E1730));
             ui::text(name, x + w * 0.5, y + 17.0, 15.0, pal::GOLD, true, Align::Center);
-            if mode != RaceMode::DriftLab {
+            if choose_circuit {
                 let nudge = (self.time_s * 6.0).sin() * 2.0;
                 arrow(x + 26.0 - nudge, y + 26.0, -1.0, pal::GOLD);
                 arrow(x + w - 26.0 + nudge, y + 26.0, 1.0, pal::GOLD);
@@ -1598,6 +1604,36 @@ impl App {
             // Track outline.
             let (bx, by, bw, bh) = (x + 20.0, y + 54.0, w - 40.0, 140.0);
             ui::rrect(bx, by, bw, bh, 10.0, rgba(0x0B1328, 0.7));
+            if track.is_lab {
+                let [width, length] = track.arena_size.unwrap_or([220.0, 200.0]);
+                let scale = ((bw - 42.0) / width).min((bh - 27.0) / length);
+                let (cx, cy) = (bx + bw * 0.5, by + bh * 0.5);
+                let (aw, al) = (width * scale, length * scale);
+                ui::rrect(cx - aw * 0.5 - 2.0, cy - al * 0.5 - 2.0, aw + 4.0, al + 4.0, 3.0, rgb(0xB98F52));
+                ui::rrect(cx - aw * 0.5, cy - al * 0.5, aw, al, 2.0, rgb(0x273D4B));
+                ui::rrect(cx - 3.0, cy + al * 0.275 - 3.0, 6.0, 6.0, 3.0, pal::GOLD);
+                let dimensions = if zh { format!("{width:.0} × {length:.0} 米") } else { format!("{width:.0} × {length:.0} m") };
+                ui::text(&dimensions, cx, y + 214.0, 22.0, pal::WHITE, true, Align::Center);
+                ui::text(
+                    if zh { "自由选线，练习漂移和喷射" } else { "Pick your line and chain boosts" },
+                    cx,
+                    y + 255.0,
+                    13.0,
+                    pal::MUTED,
+                    true,
+                    Align::Center,
+                );
+                ui::text(
+                    if zh { "轻点复位回到起点" } else { "Tap reset to return to the start" },
+                    cx,
+                    y + 280.0,
+                    12.0,
+                    pal::CYAN,
+                    true,
+                    Align::Center,
+                );
+                return;
+            }
             if let Some(pts) = self.track_previews.get(ti) {
                 let r = (bw.min(bh) * 0.5 - 12.0).max(10.0);
                 let (cx, cy) = (bx + bw * 0.5, by + bh * 0.5);
@@ -1776,11 +1812,18 @@ impl App {
             ui::text(laps, x + 74.0, y + h - 40.0, 12.0, pal::WHITE, true, Align::Center);
         });
 
-        ui::hint_bar(&[
-            (c.label(Button::A), if zh { "发车" } else { "Race" }),
-            ("◀▶", if zh { "赛道" } else { "Track" }),
-            (c.label(Button::B), if zh { "返回" } else { "Back" }),
-        ]);
+        let start = match (mode == RaceMode::DriftLab, zh) {
+            (true, true) => "练习",
+            (true, false) => "Practice",
+            (false, true) => "发车",
+            (false, false) => "Race",
+        };
+        let mut hints = vec![(c.label(Button::A), start)];
+        if choose_circuit {
+            hints.push(("◀▶", if zh { "赛道" } else { "Track" }));
+        }
+        hints.push((c.label(Button::B), if zh { "返回" } else { "Back" }));
+        ui::hint_bar(&hints);
     }
 
     // -----------------------------------------------------------------
@@ -2814,7 +2857,10 @@ impl App {
                 true,
                 Align::Left,
             );
-            let counts = if zh {
+            let counts = if sim.exam_id == Some("l3_2") {
+                let [left, right] = sim.practice_drift_sides.map(u8::from);
+                if zh { format!("左漂 {left}/1 · 右漂 {right}/1") } else { format!("Left {left}/1 · Right {right}/1") }
+            } else if zh {
                 format!(
                     "小喷 {} · 双喷 {} · 断位 {} · 拖漂 {}",
                     p.mini_count, p.double_count, p.cut_count, p.drag_count
@@ -2841,14 +2887,14 @@ impl App {
                 }
             } else if p.drifting {
                 if zh {
-                    "反打方向回正"
+                    "松开漂移，反打回正"
                 } else {
-                    "Counter-steer to straighten"
+                    "Release drift and counter-steer"
                 }
             } else if zh {
-                "R1 漂移 · L1 氮气"
+                "轻点漂移键起漂"
             } else {
-                "R1 drift · L1 nitro"
+                "Tap drift to start sliding"
             };
             ui::text(
                 hint,
@@ -2871,42 +2917,50 @@ impl App {
             );
         }
 
-        // Top right: minimap and coins, then the next-turn sign.
-        self.draw_minimap(sim);
-        ui::coin_chip(626.0, 116.0, &format!("+{}", p.coins_collected), 13.0);
-        if let Some((dir, deg, dist)) = next_turn(sim) {
-            let hairpin = deg > 140.0;
-            let pulse = (self.time_s * 5.0).sin().abs();
-            ui::turn_sign(588.0, 190.0, 24.0, dir, hairpin, pulse);
-            let label = if hairpin {
-                if zh {
-                    "发卡弯".to_string()
+        if sim.track.arena.is_none() {
+            // Top right: minimap and coins, then the next-turn sign.
+            self.draw_minimap(sim);
+            ui::coin_chip(626.0, 116.0, &format!("+{}", p.coins_collected), 13.0);
+            if let Some((dir, deg, dist)) = next_turn(sim) {
+                let hairpin = deg > 140.0;
+                let pulse = (self.time_s * 5.0).sin().abs();
+                ui::turn_sign(588.0, 190.0, 24.0, dir, hairpin, pulse);
+                let label = if hairpin {
+                    if zh {
+                        "发卡弯".to_string()
+                    } else {
+                        "HAIRPIN".to_string()
+                    }
+                } else if zh {
+                    format!(
+                        "{} {:.0}°",
+                        if dir < 0.0 { "左弯" } else { "右弯" },
+                        (deg / 15.0).round() * 15.0
+                    )
                 } else {
-                    "HAIRPIN".to_string()
-                }
-            } else if zh {
-                format!(
-                    "{} {:.0}°",
-                    if dir < 0.0 { "左弯" } else { "右弯" },
-                    (deg / 15.0).round() * 15.0
-                )
-            } else {
-                format!(
-                    "{} {:.0}°",
-                    if dir < 0.0 { "LEFT" } else { "RIGHT" },
-                    (deg / 15.0).round() * 15.0
-                )
-            };
-            ui::text_shadow(&label, 588.0, 222.0, 13.0, pal::WHITE, true, Align::Center);
-            ui::text_shadow(
-                &format!("{:.0} m", dist),
-                588.0,
-                238.0,
-                12.0,
-                pal::GOLD,
-                true,
-                Align::Center,
-            );
+                    format!(
+                        "{} {:.0}°",
+                        if dir < 0.0 { "LEFT" } else { "RIGHT" },
+                        (deg / 15.0).round() * 15.0
+                    )
+                };
+                ui::text_shadow(&label, 588.0, 222.0, 13.0, pal::WHITE, true, Align::Center);
+                ui::text_shadow(
+                    &format!("{:.0} m", dist),
+                    588.0,
+                    238.0,
+                    12.0,
+                    pal::GOLD,
+                    true,
+                    Align::Center,
+                );
+            }
+        } else if let Some(exam) = LICENSE_EXAMS.iter().find(|exam| Some(exam.id) == sim.exam_id) {
+            let goal = if zh { exam.goal_zh } else { exam.goal };
+            let width = (ui::measure(goal, 10.5, true) + 24.0).max(142.0);
+            ui::race_card(626.0 - width, 14.0, width, 46.0);
+            ui::text(if zh { "练习目标" } else { "DRILL" }, 638.0 - width, 21.0, 11.0, pal::CYAN, true, Align::Left);
+            ui::text(goal, 638.0 - width, 38.0, 10.5, pal::CREAM, true, Align::Left);
         }
 
         // Centre: countdown, then one message at a time.

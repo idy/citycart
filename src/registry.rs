@@ -106,6 +106,8 @@ pub struct TrackDef {
     pub license: String,
     pub kit: String,
     pub is_lab: bool,
+    #[serde(default)]
+    pub arena_size: Option<[f32; 2]>,
     pub default_laps: u32,
     pub f1_laps: u32,
     pub road_width: f32,
@@ -219,14 +221,17 @@ impl Registry {
                 if tt.is_file() {
                     let raw = std::fs::read_to_string(&tt).map_err(|e| format!("{}: {e}", tt.display()))?;
                     let t: TrackDef = toml::from_str(&raw).map_err(|e| format!("{}: {e}", tt.display()))?;
+                    if t.is_lab && t.arena_size.is_some_and(|size| size.iter().any(|m| !m.is_finite() || *m <= 2.0)) {
+                        return Err(format!("{}: arena width and length must be greater than 2 m", tt.display()));
+                    }
                     tracks.push(t);
                 }
             }
         }
         // Put Shanghai Bund city track first (default hero showcase), Drift Lab second
         tracks.sort_by_key(|t| (t.is_lab, t.id.clone()));
-        if tracks.is_empty() {
-            return Err(format!("no tracks found in {}", t_dir.display()));
+        if tracks.iter().all(|track| track.is_lab) {
+            return Err(format!("no racing circuits found in {}", t_dir.display()));
         }
 
         Ok(Registry { root: root.to_path_buf(), vehicles, parts: pf.parts, kits, tracks })
