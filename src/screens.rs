@@ -13,7 +13,9 @@ use crate::input::{Button, Controls};
 use crate::m3::{parse_hex_color, rgb, rgba, V3};
 use crate::registry::Registry;
 use crate::render3d::{Renderer3D, ShowCam};
-use crate::sim::{format_time_ms, AiStyle, F1Phase, RaceSession, SfxEvent, Technique, TourState, LICENSE_EXAMS, SIM_DT};
+use crate::sim::{
+    format_time_ms, AiStyle, BoostFxKind, F1Phase, RaceSession, SfxEvent, Technique, TourState, LICENSE_EXAMS, SIM_DT,
+};
 use crate::track::TrackGeom;
 use crate::ui::{self, pal, Align, Icon, Plate};
 use raylib_sys::{self as ffi, Color, Vector2};
@@ -80,11 +82,6 @@ struct RacePulse {
 impl RacePulse {
     fn new(event: SfxEvent) -> Option<Self> {
         let (color, duration, strength, contact) = match event {
-            SfxEvent::LaunchBoost => (rgb(0xF8CC63), 0.42, 0.88, false),
-            SfxEvent::MiniBoost => (rgb(0xF8CC63), 0.29, 0.48, false),
-            SfxEvent::DoubleBoost => (rgb(0xFFD785), 0.39, 0.76, false),
-            SfxEvent::PadBoost => (rgb(0xFBB267), 0.35, 0.68, false),
-            SfxEvent::NitroFire => (rgb(0x6BEFFF), 0.54, 1.0, false),
             SfxEvent::DriftCut => (rgb(0x9FE4FF), 0.20, 0.32, false),
             SfxEvent::KartContact => (rgb(0xFFA36F), 0.20, 0.48, true),
             SfxEvent::WallImpact => (rgb(0xFF744D), 0.28, 0.93, true),
@@ -103,6 +100,16 @@ impl RacePulse {
                 *current = Some(pulse);
             }
         }
+    }
+}
+
+fn boost_overlay(kind: BoostFxKind) -> (Color, f32, f32) {
+    match kind {
+        BoostFxKind::Mini => (rgb(0xFFE0A5), 0.30, 0.67),
+        BoostFxKind::Double => (rgb(0xFFC04E), 0.38, 0.97),
+        BoostFxKind::Launch => (rgb(0xFFCB67), 0.39, 0.90),
+        BoostFxKind::Pad => (rgb(0xFF9E50), 0.34, 0.82),
+        BoostFxKind::Nitro => (rgb(0x78EEFF), 0.44, 1.0),
     }
 }
 
@@ -902,7 +909,7 @@ impl App {
             self.audio.play(ev);
             RacePulse::apply(&mut self.race_pulse, ev);
             hard_hit |= ev == SfxEvent::WallImpact;
-            if ev == SfxEvent::PadBoost {
+            if ev == SfxEvent::PadBoost && sim.boost_fx.is_some_and(|(kind, _)| kind == BoostFxKind::Pad) {
                 self.hud_cur = Some((
                     HudMsg {
                         text: if zh { "加速带" } else { "BOOST PAD" }.into(),
@@ -2504,6 +2511,13 @@ impl App {
         ui::seg_bar(27.0, 437.0, 155.0, 11.0, nitro_fill, charge, 0.0, self.time_s);
 
         ui::race_card(503.0, 390.0, 121.0, 71.0);
+        if let Some((kind, elapsed)) = sim.boost_fx {
+            let (color, duration, power) = boost_overlay(kind);
+            let flash = (1.0 - elapsed / duration).max(0.0) * power;
+            if flash > 0.0 {
+                ui::rrect(514.0, 392.0, 97.0, 2.0, 1.0, ui::with_alpha(color, flash));
+            }
+        }
         ui::text(&format!("{kmh:03}"), 514.0, 400.0, 34.0, speed_color, true, Align::Left);
         ui::text("km/h", 612.0, 421.0, 10.0, pal::MUTED, true, Align::Right);
         for i in 0..16 {
@@ -2559,7 +2573,7 @@ impl App {
         let eff = sim.effective_mode();
 
         if sim.motion_fx && self.pause_sel.is_none() {
-            let mut boost = (sim.fov_kick / 12.0).clamp(0.0, 0.82);
+            let mut boost = (sim.fov_kick / 13.5).clamp(0.0, 0.82);
             let mut color = if p.nitro_active_t > 0.0 { pal::CYAN } else { rgb(0xFFD584) };
             if let Some(pulse) = self.race_pulse {
                 if pulse.contact {
@@ -2570,6 +2584,10 @@ impl App {
                 }
             }
             ui::draw_speedlines(boost, self.time_s, color);
+            if let Some((kind, elapsed)) = sim.boost_fx {
+                let (accent, duration, power) = boost_overlay(kind);
+                ui::draw_boost_rush(elapsed / duration, power, accent);
+            }
         }
 
         self.draw_name_tags(sim);

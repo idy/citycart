@@ -12,7 +12,7 @@ use crate::glb::{
 };
 use crate::m3::{color_f32, parse_hex_color, rgb, v3, wrap_angle, M4, V3};
 use crate::registry::{Registry, TrackDef};
-use crate::sim::{grid_lat, grid_s, AiStyle, Particle, ParticleKind, RaceSession, Racer};
+use crate::sim::{grid_lat, grid_s, AiStyle, BoostFxKind, Particle, ParticleKind, RaceSession, Racer};
 use crate::track::TrackGeom;
 use raylib_sys::{self as ffi, Color, RenderTexture2D, Shader, Texture2D};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -287,6 +287,7 @@ struct Exhaust {
     power: f32,
     phase: f32,
     tint: Color,
+    cue: Option<(BoostFxKind, f32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -299,6 +300,16 @@ struct FxView {
 fn fx_alpha(mut color: Color, alpha: f32) -> Color {
     color.a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
     color
+}
+
+fn fx_mix(a: Color, b: Color, amount: f32) -> Color {
+    let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * amount) as u8;
+    Color {
+        r: mix(a.r, b.r),
+        g: mix(a.g, b.g),
+        b: mix(a.b, b.b),
+        a: 255,
+    }
 }
 
 fn fx_quad(points: [V3; 4], tile: FxTile, color: Color) {
@@ -327,7 +338,7 @@ fn fx_ribbon(start: V3, end: V3, across: V3, tile: FxTile, color: Color) {
     );
 }
 
-fn draw_fx_particle(pt: &Particle, view: FxView, boost_tint: Color) -> usize {
+fn draw_fx_particle(pt: &Particle, view: FxView, boost_tint: Color, flash_tint: Color) -> usize {
     if pt.max_life <= 0.0 {
         return 0;
     }
@@ -395,28 +406,35 @@ fn draw_fx_particle(pt: &Particle, view: FxView, boost_tint: Color) -> usize {
                 return 2;
             }
         }
-        ParticleKind::ImpactFlash | ParticleKind::BoostFlash => {
-            let impact = pt.kind == ParticleKind::ImpactFlash;
-            let color = if impact { rgb(0xFFA545) } else { boost_tint };
+        ParticleKind::ImpactFlash => {
             let radius = pt.size * (0.55 + 0.9 * age);
             fx_billboard(
                 pt.pos,
                 view.right * radius,
                 view.up * radius * 0.72,
                 FxTile::Glow,
-                fx_alpha(color, remaining * if impact { 0.88 } else { 0.73 }),
+                fx_alpha(rgb(0xFFA545), remaining * 0.88),
             );
             fx_billboard(
                 pt.pos,
-                view.right * (radius * if impact { 0.78 } else { 1.25 }),
+                view.right * (radius * 0.78),
                 view.up * (radius * 0.61),
                 FxTile::Flash,
-                fx_alpha(
-                    rgb(if impact { 0xFFF4D2 } else { 0xEDFAFF }),
-                    remaining.powf(if impact { 1.32 } else { 2.0 }) * 0.95,
-                ),
+                fx_alpha(rgb(0xFFF4D2), remaining.powf(1.32) * 0.95),
             );
             return 2;
+        }
+        ParticleKind::BoostFlash => {
+            // Twin nozzle flares have the sharp highlights. The expanding
+            // spot farther back is just light left in the wake.
+            let radius = pt.size * (0.63 + age);
+            fx_billboard(
+                pt.pos,
+                view.right * radius * 1.28,
+                view.up * radius * 0.54,
+                FxTile::Glow,
+                fx_alpha(flash_tint, remaining.powi(2) * 0.57),
+            );
         }
         ParticleKind::CoinBurst => {
             let radius = pt.size * (0.40 + 0.60 * remaining);
@@ -432,38 +450,104 @@ fn draw_fx_particle(pt: &Particle, view: FxView, boost_tint: Color) -> usize {
     1
 }
 
+fn boost_envelope(kind: BoostFxKind, age: f32) -> (Color, f32, f32, f32) {
+    let (tint, attack, tail, extra_reach, extra_width) = match kind {
+        BoostFxKind::Mini => (0xFFB348, 0.13, 0.36, 1.00, 0.15),
+        BoostFxKind::Double => (0xFF8B4F, 0.19, 0.52, 1.95, 0.25),
+        BoostFxKind::Launch => (0xFFD979, 0.20, 0.57, 1.22, 0.29),
+        BoostFxKind::Pad => (0x69F6ED, 0.16, 0.43, 1.48, 0.22),
+        BoostFxKind::Nitro => (0xBFEFFF, 0.20, 0.58, 1.62, 0.25),
+    };
+    let ignition = 1.0 - smooth(0.014, attack, age);
+    let wake = 1.0 - smooth(0.045, tail, age);
+    (rgb(tint), ignition, wake * extra_reach, wake * extra_width)
+}
+
+fn draw_boost_wake(road: M4, kind: BoostFxKind, age: f32, tint: Color) -> usize {
+    let (lifetime, spread, layers) = match kind {
+        BoostFxKind::Mini => (0.22, 0.80, 1),
+        BoostFxKind::Double => (0.34, 1.15, 2),
+        BoostFxKind::Launch => (0.36, 1.40, 2),
+        BoostFxKind::Pad => (0.31, 1.30, 2),
+        BoostFxKind::Nitro => (0.37, 1.25, 2),
+    };
+    let cross = road.transform_dir(v3(1.0, 0.0, 0.0));
+    let mut quads = 0;
+    for wave in 0..layers {
+        let phase = (age - wave as f32 * 0.075) / lifetime;
+        if !(0.0..1.0).contains(&phase) {
+            continue;
+        }
+        let fade = (1.0 - phase) * smooth(0.0, 0.10, phase);
+        let rear = -1.05 - phase * 2.35 - wave as f32 * 0.34;
+        let across = 0.62 + phase * spread;
+        for side in [-1.0, 1.0] {
+            let outer = road.transform_point(v3(side * across, 0.080, rear - 0.79));
+            let nose = if kind == BoostFxKind::Pad {
+                // A pad leaves paired ground traces rather than an exhaust chevron.
+                v3(side * across, 0.080, rear + 0.53)
+            } else {
+                v3(side * across * 0.58, 0.080, rear + 0.14)
+            };
+            let inner = road.transform_point(nose);
+            fx_ribbon(
+                outer,
+                inner,
+                cross * (0.13 + phase * 0.12),
+                FxTile::Spark,
+                fx_alpha(tint, 0.91 * fade),
+            );
+            quads += 1;
+        }
+    }
+    quads
+}
+
 fn draw_exhaust(exhaust: Exhaust, view: FxView, time: f32) -> usize {
     let back = exhaust.world.transform_dir(v3(0.0, 0.0, -1.0));
     let lift = exhaust.world.transform_dir(V3::UP);
     let side = back.cross(view.forward);
     let side = if side.len_sq() > 0.01 { side.norm() } else { view.right };
     let flicker = (time * 51.0 + exhaust.phase).sin() * 0.11 + (time * 79.0 + exhaust.phase).sin() * 0.055;
-    let intensity = smooth(0.02, 0.32, exhaust.power);
-    let length = (1.55 + exhaust.power * 2.05) * (1.0 + flicker);
-    let width = 0.24 + exhaust.power * 0.29;
+    let (cue_tint, ignition, reach, spread) =
+        exhaust
+            .cue
+            .map(|(kind, age)| boost_envelope(kind, age))
+            .unwrap_or((exhaust.tint, 0.0, 0.0, 0.0));
+    let nitro_cue = exhaust.cue.is_some_and(|(kind, _)| kind == BoostFxKind::Nitro);
+    let tint = fx_mix(
+        exhaust.tint,
+        cue_tint,
+        if nitro_cue {
+            ignition * 0.32
+        } else {
+            (spread * 5.0).min(1.0)
+        },
+    );
+    let intensity = smooth(0.02, 0.84, exhaust.power + spread * 1.65).max(ignition * 0.90);
+    let length = (1.30 + exhaust.power * 2.05 + reach) * (1.0 + flicker);
+    let width = 0.19 + exhaust.power * 0.29 + spread;
     let floor = exhaust.road.transform_point(v3(0.0, 0.085, -1.55));
     fx_billboard(
         floor,
-        exhaust.road.transform_dir(v3(0.91, 0.0, 0.0)),
-        exhaust.road.transform_dir(v3(0.0, 0.0, 1.18)),
+        exhaust.road.transform_dir(v3(0.91 + spread, 0.0, 0.0)),
+        exhaust.road.transform_dir(v3(0.0, 0.0, 1.18 + reach * 0.27)),
         FxTile::Glow,
-        fx_alpha(exhaust.tint, intensity * exhaust.power * 0.23),
+        fx_alpha(tint, intensity * (exhaust.power * 0.21 + ignition * 0.27)),
     );
+    let mut quads = 1;
+    if let Some((kind, age)) = exhaust.cue {
+        quads += draw_boost_wake(exhaust.road, kind, age, tint);
+    }
     for socket in exhaust.sockets {
         let pos = exhaust.world.transform_point(socket);
         let tail = pos + back * length + lift * (0.11 + exhaust.power * 0.14);
         let glow = pos + back * 0.32;
-        fx_ribbon(
-            pos,
-            tail,
-            side * width,
-            FxTile::Jet,
-            fx_alpha(exhaust.tint, intensity * 0.85),
-        );
+        fx_ribbon(pos, tail, side * width, FxTile::Jet, fx_alpha(tint, intensity * 0.91));
         fx_ribbon(
             pos + back * 0.05,
-            pos.lerp(tail, 0.52),
-            side * (width * 0.44),
+            pos.lerp(tail, 0.52 + ignition * 0.12),
+            side * (width * (0.41 + ignition * 0.16)),
             FxTile::Jet,
             fx_alpha(rgb(0xF2FCFF), intensity * 0.98),
         );
@@ -472,10 +556,30 @@ fn draw_exhaust(exhaust: Exhaust, view: FxView, time: f32) -> usize {
             view.right * (width * 0.83),
             view.up * (width * 0.67),
             FxTile::Glow,
-            fx_alpha(exhaust.tint, intensity * 0.52),
+            fx_alpha(tint, intensity * 0.52),
         );
+        quads += 3;
+        if ignition > 0.03 {
+            let radius = 0.34 + ignition * 0.20 + spread * 0.48;
+            let flare = pos + back * 0.36 + lift * 0.08;
+            fx_billboard(
+                flare,
+                view.right * radius,
+                view.up * radius * 0.74,
+                FxTile::Glow,
+                fx_alpha(tint, ignition * 0.88),
+            );
+            fx_billboard(
+                flare,
+                view.right * (radius * 0.84),
+                view.up * (radius * 0.51),
+                FxTile::Flash,
+                fx_alpha(rgb(0xFFF9DC), ignition),
+            );
+            quads += 2;
+        }
     }
-    1 + 3 * exhaust.sockets.len()
+    quads
 }
 
 pub struct Renderer3D {
@@ -1872,6 +1976,10 @@ impl Renderer3D {
             .collect();
         particles.sort_unstable_by(|a, b| view.forward.dot(b.pos).total_cmp(&view.forward.dot(a.pos)));
         let boost_tint = parse_hex_color(&p.flame_hex);
+        let flash_tint = match sim.boost_fx {
+            Some((kind, age)) if kind != BoostFxKind::Nitro => boost_envelope(kind, age).0,
+            _ => boost_tint,
+        };
 
         // Keep all ground decals and translucent effects in one atlas draw.
         unsafe {
@@ -1915,7 +2023,7 @@ impl Renderer3D {
             .sum::<usize>();
         let particle_quads = particles
             .into_iter()
-            .map(|pt| draw_fx_particle(pt, view, boost_tint))
+            .map(|pt| draw_fx_particle(pt, view, boost_tint, flash_tint))
             .sum::<usize>();
         unsafe {
             ffi::rlEnd();
@@ -2170,13 +2278,32 @@ impl Renderer3D {
             if r.style != AiStyle::Ghost {
                 shadows.push(road);
             }
-            let world = road.mul(M4::rot_z(r.roll));
+            let boost_cue = if ri == 0 { sim.boost_fx } else { None };
+            let mut world = road.mul(M4::rot_z(r.roll));
+            if let Some((kind, age)) = boost_cue {
+                let ignition = boost_envelope(kind, age).1;
+                let lift = match kind {
+                    BoostFxKind::Mini => 0.040,
+                    BoostFxKind::Double | BoostFxKind::Nitro => 0.062,
+                    BoostFxKind::Launch => 0.076,
+                    BoostFxKind::Pad => 0.049,
+                };
+                if ignition > 0.02 {
+                    // A small nose lift pivots on the rear contact patch. Its
+                    // world-space position and handling remain those of the sim.
+                    world = world
+                        .mul(M4::translate(v3(0.0, 0.0, -0.62)))
+                        .mul(M4::rot_x(-lift * ignition))
+                        .mul(M4::translate(v3(0.0, 0.0, 0.62)));
+                }
+            }
             let power = if r.nitro_active_t > 0.0 {
                 smooth(0.0, 0.20, r.nitro_active_t)
             } else {
                 smooth(0.0, 0.16, r.mini_boost_t.max(r.pad_boost_t)) * 0.55
             };
-            if power > 0.02
+            let cue_power = boost_cue.map_or(0.0, |(kind, age)| boost_envelope(kind, age).3);
+            if (power > 0.02 || cue_power > 0.02)
                 && r.style != AiStyle::Ghost
                 && (ri == 0 || !self.handheld_mode || r.pos.xz_dist_sq(eye) < 36.0 * 36.0)
             {
@@ -2191,6 +2318,7 @@ impl Renderer3D {
                     ],
                     power,
                     phase: ri as f32 * 1.47,
+                    cue: boost_cue,
                     tint: if r.nitro_active_t > 0.0 {
                         parse_hex_color(&r.flame_hex)
                     } else {

@@ -360,7 +360,7 @@ pub(crate) struct TimeAttackGhost {
 
 impl TrackRecord {
     // Increment whenever a physics change alters the path produced by the same inputs.
-    const GHOST_PHYSICS_REVISION: u32 = 1;
+    const GHOST_PHYSICS_REVISION: u32 = 2;
 
     pub(crate) fn current_ghost(&self) -> Option<&TimeAttackGhost> {
         self.time_attack_ghost
@@ -720,7 +720,7 @@ mod tests {
         assert_eq!(ghost.time_ms, 33_000);
         assert_eq!(ghost.inputs, [4, 19, 0]);
 
-        restored.time_attack_ghost.as_mut().unwrap().physics_revision = 0;
+        restored.time_attack_ghost.as_mut().unwrap().physics_revision = 1;
         assert!(restored.current_ghost().is_none());
         restored.record_ghost(37_000, vec![4, 22, 0]);
         assert_eq!(restored.current_ghost().unwrap().time_ms, 37_000);

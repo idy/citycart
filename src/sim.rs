@@ -211,6 +211,15 @@ pub enum SfxEvent {
     FinishFanfare,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoostFxKind {
+    Mini,
+    Double,
+    Launch,
+    Pad,
+    Nitro,
+}
+
 #[derive(Clone, Debug)]
 pub struct Particle {
     pub pos: V3,
@@ -491,33 +500,41 @@ impl Racer {
     }
 
     fn update_steering(&mut self, steer: f32) {
-        let steer_rate = if steer == 0.0 { 19.0 } else { 15.0 };
+        // Use road speed so the same kart settles at the same pace in any class.
+        let speed_mix = ((self.speed - 14.0) / 44.0).clamp(0.0, 1.0);
+        let high_speed = speed_mix * speed_mix * (3.0 - 2.0 * speed_mix);
+        let countersteer = self.drifting && steer * self.drift_dir < 0.0;
+        let steer_rate = if steer == 0.0 {
+            19.0
+        } else if countersteer {
+            16.0
+        } else {
+            18.0 - 7.0 * high_speed
+        };
         self.steer_smooth += (steer - self.steer_smooth) * SIM_DT * steer_rate;
         let base_turn = 1.62 * self.vehicle_def.physics.drift_grip.clamp(0.75, 1.15);
-        let speed_factor = (self.speed / 11.0).clamp(0.0, 1.0);
+        let rolling = (self.speed / 8.0).clamp(0.0, 1.0);
         let (yaw_rate, target_slip, catch_rate) = if self.drifting {
             let pressure = (self.steer_smooth * self.drift_dir).clamp(-1.0, 1.0);
             let release = self.drift_release_time / DRIFT_RELEASE_TIME;
             let drag = if self.nitro_active_t > 0.0 { 0.86 } else { 1.0 };
+            let drift_turn = base_turn * (1.08 - 0.21 * high_speed);
             (
-                -self.drift_dir * base_turn * (0.63 + 0.72 * pressure) * (1.0 - 0.35 * release) * drag,
+                -self.drift_dir * drift_turn * (0.63 + 0.72 * pressure) * (1.0 - 0.35 * release) * drag,
                 -self.drift_dir * (0.40 + 0.16 * pressure) * (1.0 - 0.52 * release),
-                if steer * self.drift_dir < 0.0 { 16.0 } else { 9.0 },
+                if countersteer { 16.0 } else { 9.0 },
             )
         } else {
-            (
-                -self.steer_smooth * base_turn * 0.94,
-                0.0,
-                15.0,
-            )
+            (-self.steer_smooth * base_turn * 0.94 * (1.16 - 0.40 * high_speed), 0.0, 15.0)
         };
         // Split the grip correction between the chassis and the path. The kart can
         // point into the bend before momentum follows, then track back under the chassis.
         let slip_change = (target_slip - self.slip_angle) * SIM_DT * catch_rate;
-        self.heading = wrap_angle(self.heading + yaw_rate * speed_factor * SIM_DT - slip_change * 0.36);
+        self.heading = wrap_angle(self.heading + yaw_rate * rolling * SIM_DT - slip_change * 0.36);
         self.slip_angle += slip_change;
         self.visual_yaw = wrap_angle(self.heading + self.slip_angle);
-        self.steer_visual += (-self.steer_smooth * 0.45 - self.steer_visual) * (SIM_DT * 16.0);
+        let wheel_angle = -self.steer_smooth * (0.49 - 0.16 * high_speed);
+        self.steer_visual += (wheel_angle - self.steer_visual) * (SIM_DT * 16.0);
         let target_roll = -(self.steer_smooth * 0.07 - self.slip_angle * 0.16);
         self.roll += (target_roll - self.roll) * (SIM_DT * 10.0);
     }
@@ -768,6 +785,8 @@ pub struct RaceSession {
     pub applied_to_save: bool,
     pub cam_shake: f32,
     pub fov_kick: f32,
+    pub boost_fx: Option<(BoostFxKind, f32)>,
+    pub accel_fx: f32,
     pub motion_fx: bool,
     pub impact_side: f32,
     pub impact_fx_t: f32,
@@ -921,6 +940,8 @@ impl RaceSession {
             applied_to_save: false,
             cam_shake: 0.0,
             fov_kick: 0.0,
+            boost_fx: None,
+            accel_fx: 0.0,
             motion_fx: save.motion_fx,
             impact_side: 0.0,
             impact_fx_t: 0.0,
@@ -1100,6 +1121,10 @@ impl RaceSession {
             return;
         }
         self.tick = self.tick.wrapping_add(1);
+        self.boost_fx = self.boost_fx.and_then(|(kind, elapsed)| {
+            let elapsed = elapsed + SIM_DT;
+            (elapsed < 0.78).then_some((kind, elapsed))
+        });
         self.cam_shake = (self.cam_shake - SIM_DT * 2.8).max(0.0);
         self.impact_fx_t = (self.impact_fx_t - SIM_DT).max(0.0);
         self.contact_cooldown = (self.contact_cooldown - SIM_DT).max(0.0);
@@ -1162,6 +1187,7 @@ impl RaceSession {
             }
         }
 
+        let prior_speed = self.player().speed;
         // Precompute leader gaps for Drafting & DRS checks
         let snapshot: Vec<(V3, f32, f32, AiStyle, bool)> = self
             .racers
@@ -1203,16 +1229,34 @@ impl RaceSession {
         self.step_mode_rules(eff_mode, reg);
         self.step_particles(SIM_DT);
 
-        // Camera FOV kick smooth
+        // Sustained pull from wheel speed, plus a sharp lens impulse on ignition.
         let p = &self.racers[0];
-        let target_fov = if p.nitro_active_t > 0.0 || p.drs_active {
-            10.5
-        } else if p.mini_boost_t > 0.0 || p.pad_boost_t > 0.0 {
-            5.5
+        let drive = if player_input.throttle {
+            ((p.speed - prior_speed) / (SIM_DT * 44.0)).clamp(0.0, 1.0)
+                * ((p.speed - 9.0) / 23.0).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        self.fov_kick += (target_fov - self.fov_kick) * (SIM_DT * 9.0);
+        self.accel_fx += (drive - self.accel_fx) * (SIM_DT * 10.0);
+        let sustained = if p.nitro_active_t > 0.0 || p.drs_active {
+            8.8
+        } else if p.mini_boost_t > 0.0 || p.pad_boost_t > 0.0 {
+            3.6
+        } else {
+            self.accel_fx * 2.0
+        };
+        let impulse = self.boost_fx.map_or(0.0, |(kind, elapsed)| {
+            let (amplitude, settle) = match kind {
+                BoostFxKind::Mini => (5.0, 0.29),
+                BoostFxKind::Double => (9.2, 0.34),
+                BoostFxKind::Launch => (7.8, 0.33),
+                BoostFxKind::Pad => (7.3, 0.31),
+                BoostFxKind::Nitro => (4.9, 0.36),
+            };
+            amplitude * (1.0 - elapsed / settle).max(0.0).powi(2)
+        });
+        let response = if sustained + impulse > self.fov_kick { 24.0 } else { 12.0 };
+        self.fov_kick += (sustained + impulse - self.fov_kick) * (SIM_DT * response);
     }
 
     fn resolve_kart_contacts(&mut self) {
@@ -1292,8 +1336,23 @@ impl RaceSession {
         }
     }
 
-    fn boost_feedback(&mut self, event: SfxEvent, strength: f32) {
+    fn boost_feedback(&mut self, kind: BoostFxKind) {
+        let (event, strength) = match kind {
+            BoostFxKind::Mini => (SfxEvent::MiniBoost, 0.63),
+            BoostFxKind::Double => (SfxEvent::DoubleBoost, 0.87),
+            BoostFxKind::Launch => (SfxEvent::LaunchBoost, 0.90),
+            BoostFxKind::Pad => (SfxEvent::PadBoost, 0.82),
+            BoostFxKind::Nitro => (SfxEvent::NitroFire, 1.0),
+        };
         self.sfx_queue.push_back(event);
+        // A pad can be crossed during a throttle-tap boost. Keep the fresh pulse
+        // readable while the pad still adds its normal speed and sound.
+        if kind == BoostFxKind::Pad
+            && self.boost_fx.is_some_and(|(active, age)| active != BoostFxKind::Pad && age < 0.22)
+        {
+            return;
+        }
+        self.boost_fx = Some((kind, 0.0));
         if self.particles.len() >= 110 {
             return;
         }
@@ -1334,7 +1393,7 @@ impl RaceSession {
                 self.racers[idx].mini_boost_power = bonus;
                 self.racers[idx].trigger_tech(Technique::LaunchBoost);
                 if is_player {
-                    self.boost_feedback(SfxEvent::LaunchBoost, 0.90);
+                    self.boost_feedback(BoostFxKind::Launch);
                     self.cam_shake = 0.35;
                 }
             } else if self.race_time_s > launch_window {
@@ -1432,7 +1491,7 @@ impl RaceSession {
                 self.racers[idx].trigger_tech(Technique::Nitro);
             }
             if is_player {
-                self.boost_feedback(SfxEvent::NitroFire, 1.0);
+                self.boost_feedback(BoostFxKind::Nitro);
                 self.cam_shake = self.cam_shake.max(0.30);
             }
         }
@@ -1485,7 +1544,7 @@ impl RaceSession {
             self.racers[idx].mini_count += 1;
             self.racers[idx].trigger_tech(Technique::MiniBoost);
             if is_player {
-                self.boost_feedback(SfxEvent::MiniBoost, 0.48);
+                self.boost_feedback(BoostFxKind::Mini);
             }
         } else if self.racers[idx].double_window > 0.0 && throttle_edge && self.racers[idx].mini_boost_t < 0.45 {
             self.racers[idx].double_window = 0.0;
@@ -1494,7 +1553,7 @@ impl RaceSession {
             self.racers[idx].double_count += 1;
             self.racers[idx].trigger_tech(Technique::DoubleBoost);
             if is_player {
-                self.boost_feedback(SfxEvent::DoubleBoost, 0.75);
+                self.boost_feedback(BoostFxKind::Double);
                 self.cam_shake = self.cam_shake.max(0.22);
             }
         }
@@ -1635,7 +1694,7 @@ impl RaceSession {
             self.racers[idx].pad_boost_t = 0.85;
             self.racers[idx].add_nitro(0.22);
             if is_player {
-                self.boost_feedback(SfxEvent::PadBoost, 0.82);
+                self.boost_feedback(BoostFxKind::Pad);
             }
         }
 
@@ -2311,14 +2370,17 @@ mod tests {
         sim.step(gas, &reg);
         assert_eq!(sim.player().mini_count, 1);
         assert!(sim.player().mini_boost_t > 0.4);
+        assert_eq!(sim.boost_fx, Some((BoostFxKind::Mini, 0.0)));
 
         // Wait 0.15s, release throttle 1 tick, tap -> Double-Boost!
         for _ in 0..20 {
             sim.step(gas, &reg);
         }
+        assert!(matches!(sim.boost_fx, Some((BoostFxKind::Mini, age)) if age > 0.15));
         sim.step(RaceInput::default(), &reg);
         sim.step(gas, &reg);
         assert_eq!(sim.player().double_count, 1);
+        assert_eq!(sim.boost_fx, Some((BoostFxKind::Double, 0.0)));
 
         // Give a nitro bottle and activate during drift -> Drag-Drift!
         sim.racers[0].nitro_bottles = 1;
@@ -2335,6 +2397,7 @@ mod tests {
         sim.step(drag, &reg);
         assert_eq!(sim.player().drag_count, 1);
         assert!(sim.player().nitro_active_t > 1.0);
+        assert_eq!(sim.boost_fx, Some((BoostFxKind::Nitro, 0.0)));
     }
 
     #[test]
@@ -2372,6 +2435,36 @@ mod tests {
             assert_eq!(sim.player().cut_count, 0);
             assert_eq!(sim.player().mini_window, 0.0, "a brief slide cannot earn a mini boost");
         }
+    }
+
+    #[test]
+    fn steering_grows_calmer_with_speed() {
+        let reg = Registry::load().unwrap();
+        let save = SaveData::fresh(&reg);
+        let race = RaceSession::new(&reg, &save, RaceMode::TimeAttack, "shanghai_bund", None, None);
+        let steering = |speed, drifting| {
+            let mut kart = race.player().clone();
+            kart.speed = speed;
+            kart.drifting = drifting;
+            kart.drift_dir = 1.0;
+            let heading = kart.heading;
+            for _ in 0..36 {
+                kart.update_steering(1.0);
+            }
+            (wrap_angle(kart.heading - heading).abs(), kart.steer_visual.abs())
+        };
+
+        let (stopped, _) = steering(0.0, false);
+        let (slow, slow_wheels) = steering(12.0, false);
+        let (cruise, _) = steering(44.0, false);
+        let (fast, fast_wheels) = steering(62.0, false);
+        assert!(stopped < 1e-4 && slow > 0.42, "stationary {stopped:.3}, slow {slow:.3}");
+        assert!(slow > cruise && cruise > fast && fast > 0.22, "{slow:.3}, {cruise:.3}, {fast:.3}");
+        assert!(fast < slow * 0.70 && fast_wheels < slow_wheels * 0.80);
+
+        let (drift_slow, _) = steering(26.0, true);
+        let (drift_fast, _) = steering(62.0, true);
+        assert!(drift_fast > fast && drift_fast < drift_slow, "{drift_slow:.3}, {drift_fast:.3}");
     }
 
     #[test]

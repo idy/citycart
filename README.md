@@ -33,6 +33,8 @@ DRS opens by itself in a DRS zone when you are within 1.0 s of the car ahead.
 
 Turn in and tap Drift for a short slide, or hold it to extend the slide. Counter-steer to open the turn and straighten the kart. For a cut drift, release Drift and tap it again while counter-steering. After a sustained slide, let go of gas and tap it again for a mini-boost.
 
+Steering is quicker at low speed and steadier near top speed. Lift or brake before a tight corner, then use the boost on the way out.
+
 In Street Race, press the gas as the lights turn green for a launch boost.
 
 Press `X` in the lobby or use the pause menu to cycle the music between Full, Off, and Low. The pause menu also controls vibration and camera shake and speed effects. If a browser blocks audio on startup, use the in-game Enable sound button.

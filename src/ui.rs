@@ -235,6 +235,40 @@ pub fn draw_contact_edges(color: Color, intensity: f32, side: f32) {
     }
 }
 
+/// A short kick along the edges at the instant an actual boost fires.
+pub fn draw_boost_rush(phase: f32, power: f32, tint: Color) {
+    if !(0.0..1.0).contains(&phase) {
+        return;
+    }
+    let spread = ease_out_cubic(phase);
+    let opacity = (phase * 9.0).min(1.0) * (1.0 - phase).powf(1.55) * power;
+    let cx = W * 0.5;
+    let cy = H * 0.48;
+    for side in [-1.0, 1.0] {
+        for (i, lane) in [-0.83, -0.53, -0.29, 0.23, 0.53, 0.84].into_iter().enumerate() {
+            let inner = 164.0 + spread * 136.0 + i as f32 * 7.3;
+            let outer = inner + (37.0 + power * 54.0) * (0.55 + 0.45 * spread);
+            let width = (4.0 + power * 7.5) * (1.0 - 0.63 * phase);
+            let at = |radius: f32, offset: f32| v2(cx + side * radius, cy + lane * radius + offset);
+            let core = with_alpha(pal::CREAM, opacity * 0.86);
+            let rim = with_alpha(tint, opacity * 0.45);
+            let end = with_alpha(tint, 0.0);
+            let points = [
+                at(inner, -width * 0.10),
+                at(outer, -width),
+                at(outer, width),
+                at(inner, width * 0.10),
+            ];
+            // Widen toward the edge and taper down to a bright point at the road.
+            let [a, b, c, d] = if side > 0.0 { points } else { [points[3], points[2], points[1], points[0]] };
+            quad(a, b, c, d, rim, end);
+            unsafe {
+                ffi::DrawLineEx(at(inner, 0.0), at(inner + (outer - inner) * 0.58, 0.0), 1.4 + power, core);
+            }
+        }
+    }
+}
+
 /// Quiet matte surround for data that must stay legible over a moving road.
 pub fn race_card(x: f32, y: f32, w: f32, h: f32) {
     rrect(x + 1.0, y + 2.0, w, h, 6.0, rgba(0x071019, 0.54));
