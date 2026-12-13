@@ -155,7 +155,8 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
                 sim.racers[0].nitro_gauge = 0.72;
                 sim.racers[0].nitro_active_t = 1.6;
                 sim.racers[0].drifting = true;
-                sim.racers[0].slip_angle = 0.42;
+                sim.racers[0].drift_dir = 1.0;
+                sim.racers[0].slip_angle = -0.42;
                 sim.racers[0].last_tech = Some((Technique::DoubleBoost, 1.5));
                 for _ in 0..18 {
                     let mut inp = sim.autopilot_input(0);

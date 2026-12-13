@@ -342,10 +342,41 @@ pub struct TrackRecord {
     pub best_rush_gates: u32,
     pub best_rush_rank: String,
     pub f1_wins: u32,
+    /// Unversioned replay kept for clients that recorded it.
     pub pb_ghost: Vec<u8>,
     /// Best time of each lap third in Time Attack, ms (0 = none).
     #[serde(default)]
     pub best_sectors: [u32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    time_attack_ghost: Option<TimeAttackGhost>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct TimeAttackGhost {
+    physics_revision: u32,
+    pub time_ms: u32,
+    pub inputs: Vec<u8>,
+}
+
+impl TrackRecord {
+    // Increment whenever a physics change alters the path produced by the same inputs.
+    const GHOST_PHYSICS_REVISION: u32 = 1;
+
+    pub(crate) fn current_ghost(&self) -> Option<&TimeAttackGhost> {
+        self.time_attack_ghost
+            .as_ref()
+            .filter(|ghost| ghost.physics_revision == Self::GHOST_PHYSICS_REVISION && !ghost.inputs.is_empty())
+    }
+
+    pub(crate) fn record_ghost(&mut self, time_ms: u32, inputs: Vec<u8>) {
+        if !inputs.is_empty() && self.current_ghost().is_none_or(|ghost| time_ms < ghost.time_ms) {
+            self.time_attack_ghost = Some(TimeAttackGhost {
+                physics_revision: Self::GHOST_PHYSICS_REVISION,
+                time_ms,
+                inputs,
+            });
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -634,6 +665,46 @@ impl SaveData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_track_records_keep_results_while_recording_a_compatible_ghost() {
+        use crate::sim::RaceSession;
+
+        let reg = Registry::load().unwrap();
+        let mut save = SaveData::fresh(&reg);
+        let track = "shanghai_bund";
+        let record: TrackRecord = serde_json::from_str(
+            r#"{"best_ms":31000,"best_medal":3,"best_rush_gates":0,"best_rush_rank":"",
+                "f1_wins":0,"pb_ghost":[4,10,0],"best_sectors":[10000,11000,10000]}"#,
+        )
+        .unwrap();
+        save.records.insert(track.into(), record);
+        let session = RaceSession::new(&reg, &save, RaceMode::TimeAttack, track, None, None);
+        assert!(session.ghost_racer_idx.is_none());
+
+        let record = save.records.get_mut(track).unwrap();
+        record.record_ghost(34_000, vec![4, 20, 0]);
+        record.record_ghost(33_000, vec![4, 19, 0]);
+        record.record_ghost(35_000, vec![4, 21, 0]);
+
+        let saved = serde_json::to_string(&record).unwrap();
+        let mut restored: TrackRecord = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.best_ms, Some(31_000));
+        assert_eq!(restored.best_medal, 3);
+        assert_eq!(restored.best_sectors, [10_000, 11_000, 10_000]);
+        assert_eq!(restored.pb_ghost, [4, 10, 0]);
+        let ghost = restored.current_ghost().unwrap();
+        assert_eq!(ghost.time_ms, 33_000);
+        assert_eq!(ghost.inputs, [4, 19, 0]);
+
+        restored.time_attack_ghost.as_mut().unwrap().physics_revision = 0;
+        assert!(restored.current_ghost().is_none());
+        restored.record_ghost(37_000, vec![4, 22, 0]);
+        assert_eq!(restored.current_ghost().unwrap().time_ms, 37_000);
+        save.records.insert(track.into(), restored);
+        let session = RaceSession::new(&reg, &save, RaceMode::TimeAttack, track, None, None);
+        assert_eq!(session.racers[session.ghost_racer_idx.unwrap()].name, "GHOST");
+    }
 
     #[test]
     fn clunker_lifecycle_and_scrap_anti_deadlock() {

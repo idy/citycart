@@ -31,6 +31,8 @@ PopKart-style 3D arcade street drift kart racer built in Rust + raylib for **Giz
 
 DRS opens by itself in a DRS zone when you are within 1.0 s of the car ahead.
 
+Turn in and tap Drift for a short slide, or hold it to extend the slide. Counter-steer to open the turn and straighten the kart. For a cut drift, release Drift and tap it again while counter-steering. After a sustained slide, let go of gas and tap it again for a mini-boost.
+
 ## Development
 
 ```bash

@@ -2576,6 +2576,12 @@ impl App {
                 } else {
                     "Tap gas again: DOUBLE!"
                 }
+            } else if p.drifting {
+                if zh {
+                    "反打方向回正"
+                } else {
+                    "Counter-steer to straighten"
+                }
             } else if zh {
                 "R1 漂移 · L1 氮气"
             } else {
@@ -2867,11 +2873,13 @@ impl App {
         for (i, x, y, d) in seen {
             let r = &sim.racers[i];
             let ghost = r.style == AiStyle::Ghost;
-            let name = if ghost {
-                if zh { "PB 幽灵" } else { "PB GHOST" }.to_string()
-            } else {
-                short_name(&r.name).to_string()
-            };
+            let name = match (ghost, zh, r.name.as_str()) {
+                (true, true, "PB GHOST") => "PB 幽灵",
+                (true, true, _) => "幽灵",
+                (true, false, name) => name,
+                _ => short_name(&r.name),
+            }
+            .to_string();
             let place = if ghost {
                 None
             } else {
@@ -2984,13 +2992,8 @@ impl App {
             mix.on = sim.outcome.is_none();
             mix.speed = (p.speed / top).clamp(0.0, 1.6);
             mix.throttle = self.autopilot || c.race_input().throttle;
-            mix.squeal = if p.drifting {
-                (0.55 + p.slip_angle.abs() * 0.9).min(1.0)
-            } else if p.wall_sliding {
-                0.5
-            } else {
-                0.0
-            };
+            let slide = (p.slip_angle.abs() * p.speed.max(0.0) / 18.0).min(1.0);
+            mix.squeal = if p.wall_sliding { slide.max(0.5) } else { slide };
             mix.rival = sim
                 .racers
                 .iter()

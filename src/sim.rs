@@ -10,6 +10,9 @@ use crate::track::TrackGeom;
 use std::collections::VecDeque;
 
 pub const SIM_DT: f32 = 1.0 / 120.0;
+const DRIFT_ENTRY_BUFFER: f32 = 0.12;
+const DRIFT_RELEASE_TIME: f32 = 0.16;
+const DRIFT_COUNTER_TIME: f32 = 0.10;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RaceInput {
@@ -256,6 +259,9 @@ pub struct Racer {
     pub drifting: bool,
     pub drift_dir: f32, // -1.0 left, +1.0 right
     pub drift_time: f32,
+    drift_entry_buffer: f32,
+    drift_release_time: f32,
+    drift_counter_time: f32,
     pub slip_angle: f32,
     pub mini_window: f32,      // >0: pressing throttle triggers MiniBoost
     pub double_window: f32,    // >0: second tap triggers DoubleBoost
@@ -350,6 +356,9 @@ impl Racer {
             drifting: false,
             drift_dir: 0.0,
             drift_time: 0.0,
+            drift_entry_buffer: 0.0,
+            drift_release_time: 0.0,
+            drift_counter_time: 0.0,
             slip_angle: 0.0,
             mini_window: 0.0,
             double_window: 0.0,
@@ -406,6 +415,114 @@ impl Racer {
     fn trigger_tech(&mut self, tech: Technique) {
         self.last_tech = Some((tech, 1.8));
         self.tech_combo = self.tech_combo.saturating_add(1);
+    }
+
+    fn update_drift(&mut self, input: RaceInput, class_top: f32) {
+        let pressed = input.drift && !self.prev_drift;
+        let steer = f32::from(input.steer);
+        let boosted = self.nitro_active_t > 0.0;
+
+        if !self.drifting {
+            self.drift_entry_buffer = if pressed {
+                DRIFT_ENTRY_BUFFER
+            } else {
+                (self.drift_entry_buffer - SIM_DT).max(0.0)
+            };
+            if self.drift_entry_buffer > 0.0 && steer.abs() > 0.5 && self.speed > 18.0 {
+                self.drifting = true;
+                self.drift_dir = steer.signum();
+                self.drift_time = 0.0;
+                self.drift_entry_buffer = 0.0;
+                self.drift_release_time = 0.0;
+                self.drift_counter_time = 0.0;
+                if boosted {
+                    self.drag_count += 1;
+                    self.trigger_tech(Technique::DragDrift);
+                } else {
+                    self.trigger_tech(Technique::Drift);
+                }
+            }
+            return;
+        }
+
+        if self.speed < 12.0 {
+            self.drifting = false;
+            return;
+        }
+
+        self.drift_time += SIM_DT;
+        let counter = steer * self.drift_dir < 0.0;
+        self.drift_release_time = if input.drift { 0.0 } else { self.drift_release_time + SIM_DT };
+        self.drift_counter_time = if counter { self.drift_counter_time + SIM_DT } else { 0.0 };
+
+        let angle = (self.slip_angle.abs() / 0.42).min(1.0);
+        let charge = if boosted { 0.60 + 0.28 * angle } else { 0.26 + 0.22 * angle };
+        self.add_nitro(charge * self.stats.charge_mult * (self.speed / class_top).clamp(0.3, 1.5) * SIM_DT);
+
+        if pressed && counter && self.drift_time >= 0.28 {
+            self.drifting = false;
+            self.add_nitro(0.14);
+            self.mini_window = 0.42;
+            self.double_window = 0.82;
+            self.cut_count += 1;
+            self.trigger_tech(Technique::CutDrift);
+        } else if self.drift_release_time >= DRIFT_RELEASE_TIME
+            || (self.drift_time >= 0.15 && self.drift_counter_time >= DRIFT_COUNTER_TIME)
+        {
+            self.drifting = false;
+            if self.drift_time >= 0.22 {
+                self.mini_window = 0.40;
+                if self.drift_time >= 0.48 {
+                    self.double_window = 0.85;
+                }
+            }
+        }
+    }
+
+    fn update_steering(&mut self, steer: f32) {
+        let steer_rate = if steer == 0.0 { 19.0 } else { 15.0 };
+        self.steer_smooth += (steer - self.steer_smooth) * SIM_DT * steer_rate;
+        let base_turn = 1.62 * self.vehicle_def.physics.drift_grip.clamp(0.75, 1.15);
+        let speed_factor = (self.speed / 11.0).clamp(0.0, 1.0);
+        let (yaw_rate, target_slip, catch_rate) = if self.drifting {
+            let pressure = (self.steer_smooth * self.drift_dir).clamp(-1.0, 1.0);
+            let release = self.drift_release_time / DRIFT_RELEASE_TIME;
+            let drag = if self.nitro_active_t > 0.0 { 0.86 } else { 1.0 };
+            (
+                -self.drift_dir * base_turn * (0.63 + 0.72 * pressure) * (1.0 - 0.35 * release) * drag,
+                -self.drift_dir * (0.40 + 0.16 * pressure) * (1.0 - 0.52 * release),
+                if steer * self.drift_dir < 0.0 { 16.0 } else { 9.0 },
+            )
+        } else {
+            (
+                -self.steer_smooth * base_turn * 0.94,
+                0.0,
+                15.0,
+            )
+        };
+        // Split the grip correction between the chassis and the path. The kart can
+        // point into the bend before momentum follows, then track back under the chassis.
+        let slip_change = (target_slip - self.slip_angle) * SIM_DT * catch_rate;
+        self.heading = wrap_angle(self.heading + yaw_rate * speed_factor * SIM_DT - slip_change * 0.36);
+        self.slip_angle += slip_change;
+        self.visual_yaw = wrap_angle(self.heading + self.slip_angle);
+        self.steer_visual += (-self.steer_smooth * 0.45 - self.steer_visual) * (SIM_DT * 16.0);
+        let target_roll = -(self.steer_smooth * 0.07 - self.slip_angle * 0.16);
+        self.roll += (target_roll - self.roll) * (SIM_DT * 10.0);
+    }
+
+    fn reset_steering(&mut self, heading: f32) {
+        self.heading = heading;
+        self.visual_yaw = heading;
+        self.drifting = false;
+        self.drift_time = 0.0;
+        self.drift_entry_buffer = 0.0;
+        self.drift_release_time = 0.0;
+        self.drift_counter_time = 0.0;
+        self.slip_angle = 0.0;
+        self.steer_smooth = 0.0;
+        self.steer_visual = 0.0;
+        self.roll = 0.0;
     }
 
     fn add_nitro(&mut self, amount: f32) {
@@ -708,25 +825,28 @@ impl RaceSession {
         let mut ghost_cursor = None;
         let mut ghost_racer_idx = None;
         if eff_mode == RaceMode::TimeAttack {
-            if let Some(rec) = save.records.get(&track_def.id) {
-                if !rec.pb_ghost.is_empty() {
-                    let tape = GhostTape::from_bytes(&rec.pb_ghost);
-                    if !tape.runs.is_empty() {
-                        let mut g = Racer::spawn(
-                            1,
-                            "PB GHOST".into(),
-                            AiStyle::Ghost,
-                            &kart,
-                            &vdef,
-                            &track,
-                            player_start_s,
-                            0.0,
-                        );
-                        g.paint_hex = "#38BDF8".into();
-                        ghost_racer_idx = Some(racers.len());
-                        racers.push(g);
-                        ghost_cursor = Some(GhostCursor::new(tape));
-                    }
+            let replay = save
+                .records
+                .get(&track_def.id)
+                .and_then(|record| record.current_ghost().map(|ghost| (record.best_ms, ghost)));
+            if let Some((best_ms, ghost)) = replay {
+                let tape = GhostTape::from_bytes(&ghost.inputs);
+                if !tape.runs.is_empty() {
+                    let name = if best_ms == Some(ghost.time_ms) { "PB GHOST" } else { "GHOST" };
+                    let mut racer = Racer::spawn(
+                        1,
+                        name.into(),
+                        AiStyle::Ghost,
+                        &kart,
+                        &vdef,
+                        &track,
+                        player_start_s,
+                        0.0,
+                    );
+                    racer.paint_hex = "#38BDF8".into();
+                    ghost_racer_idx = Some(racers.len());
+                    racers.push(racer);
+                    ghost_cursor = Some(GhostCursor::new(tape));
                 }
             }
         }
@@ -899,7 +1019,11 @@ impl RaceSession {
         };
 
         let sharp_turn = err.abs() > 0.34 && r.speed > 26.0;
-        let drift = (sharp_turn && r.drift_time < 0.75) || (r.drifting && err.abs() > 0.20 && r.drift_time < 0.85);
+        let drift = if r.drifting {
+            f32::from(steer) * r.drift_dir >= 0.0 && err.abs() > 0.20 && r.drift_time < 0.75
+        } else {
+            sharp_turn && !r.prev_drift
+        };
         // Tap throttle off for 1 tick when mini-window opens so autopilot chains real PopKart mini-boosts!
         let throttle = if r.mini_window > 0.25 && r.prev_throttle {
             false
@@ -1196,6 +1320,8 @@ impl RaceSession {
             }
         }
 
+        self.racers[idx].update_drift(inp, class_top);
+
         // Fire Mini-Boost or Double-Boost on throttle tap (or auto-assist in Novice mode)
         let fire_tap = throttle_edge
             || (is_player
@@ -1230,78 +1356,7 @@ impl RaceSession {
             }
         }
 
-        // Drift entry / hold / Cut-Drift / exit
-        if !self.racers[idx].drifting {
-            if inp.drift && steer_f.abs() > 0.5 && self.racers[idx].speed > 18.0 {
-                self.racers[idx].drifting = true;
-                self.racers[idx].drift_dir = steer_f.signum();
-                self.racers[idx].drift_time = 0.0;
-                if self.racers[idx].nitro_active_t > 0.0 {
-                    self.racers[idx].drag_count += 1;
-                    self.racers[idx].trigger_tech(Technique::DragDrift);
-                } else {
-                    self.racers[idx].trigger_tech(Technique::Drift);
-                }
-            }
-        } else {
-            self.racers[idx].drift_time += SIM_DT;
-            let is_drag = self.racers[idx].nitro_active_t > 0.0;
-            let charge_gain = self.racers[idx].stats.charge_mult
-                * (self.racers[idx].speed / class_top).clamp(0.3, 1.5)
-                * if is_drag { 0.85 } else { 0.44 };
-            self.racers[idx].add_nitro(charge_gain * SIM_DT);
-
-            // Cut-Drift: quick counter-steer after >=0.28s cancels slide cleanly with bonus gauge + double-boost
-            let counter_steered = steer_f != 0.0
-                && steer_f.signum() == -self.racers[idx].drift_dir
-                && self.racers[idx].drift_time >= 0.28;
-            if counter_steered {
-                self.racers[idx].drifting = false;
-                self.racers[idx].add_nitro(0.14);
-                self.racers[idx].mini_window = 0.42;
-                self.racers[idx].double_window = 0.82;
-                self.racers[idx].cut_count += 1;
-                self.racers[idx].trigger_tech(Technique::CutDrift);
-            } else if !inp.drift || self.racers[idx].speed < 12.0 {
-                let dur = self.racers[idx].drift_time;
-                self.racers[idx].drifting = false;
-                if dur >= 0.22 {
-                    self.racers[idx].mini_window = 0.40;
-                    if dur >= 0.48 {
-                        self.racers[idx].double_window = 0.85;
-                    }
-                }
-            }
-        }
-
-        // 6. Smooth, responsive PopKart Steering & Slip Angle dynamics
-        // Ramp steering smoothly so D-pad/keyboard taps make crisp micro-corrections instead of violent snaps!
-        let steer_rate = if steer_f.abs() > 0.1 { 9.5 } else { 14.0 };
-        self.racers[idx].steer_smooth += (steer_f - self.racers[idx].steer_smooth) * (SIM_DT * steer_rate).min(1.0);
-        let sm_steer = self.racers[idx].steer_smooth;
-        let base_turn = 1.62 * self.racers[idx].vehicle_def.physics.drift_grip.clamp(0.75, 1.15);
-        let speed_factor = (self.racers[idx].speed / 11.0).clamp(0.0, 1.0);
-        if self.racers[idx].drifting {
-            let dir = self.racers[idx].drift_dir; // +1 right, -1 left
-            let mod_steer = if steer_f.signum() == dir { 1.24 } else { 0.72 };
-            let drag_wide = if self.racers[idx].nitro_active_t > 0.0 {
-                0.84
-            } else {
-                1.0
-            };
-            let yaw_rate = -dir * base_turn * 1.16 * mod_steer * drag_wide * speed_factor;
-            self.racers[idx].heading = wrap_angle(self.racers[idx].heading + yaw_rate * SIM_DT);
-            let target_slip = -dir * (0.44 + if steer_f.signum() == dir { 0.14 } else { -0.06 });
-            self.racers[idx].slip_angle += (target_slip - self.racers[idx].slip_angle) * (SIM_DT * 10.0);
-        } else {
-            let yaw_rate = -sm_steer * base_turn * 0.94 * speed_factor;
-            self.racers[idx].heading = wrap_angle(self.racers[idx].heading + yaw_rate * SIM_DT);
-            self.racers[idx].slip_angle += (0.0 - self.racers[idx].slip_angle) * (SIM_DT * 14.0);
-        }
-        self.racers[idx].visual_yaw = wrap_angle(self.racers[idx].heading + self.racers[idx].slip_angle);
-        self.racers[idx].steer_visual += (-sm_steer * 0.45 - self.racers[idx].steer_visual) * (SIM_DT * 14.0);
-        let target_roll = -(sm_steer * 0.07 - self.racers[idx].slip_angle * 0.16);
-        self.racers[idx].roll += (target_roll - self.racers[idx].roll) * (SIM_DT * 10.0);
+        self.racers[idx].update_steering(steer_f);
 
         // 7. Longitudinal acceleration & top speed envelope
         let tire_factor = if eff_mode == RaceMode::CityF1GP {
@@ -1329,8 +1384,9 @@ impl RaceSession {
         if self.racers[idx].drs_active {
             boost_mult += 0.14;
         }
-        let drift_drag = if self.racers[idx].drifting && self.racers[idx].nitro_active_t <= 0.0 {
-            0.91
+        let slip = self.racers[idx].slip_angle.abs();
+        let drift_drag = if self.racers[idx].nitro_active_t <= 0.0 {
+            1.0 - 0.09 * (slip / 0.46).min(1.35)
         } else {
             1.0
         };
@@ -1392,6 +1448,8 @@ impl RaceSession {
                 }
                 self.racers[idx].heading =
                     wrap_angle(self.racers[idx].heading + wrap_angle(seg_yaw - self.racers[idx].heading) * 0.42);
+                self.racers[idx].visual_yaw =
+                    wrap_angle(self.racers[idx].heading + self.racers[idx].slip_angle);
                 self.racers[idx].wall_sliding = true;
                 self.racers[idx].wall_slide_count += 1;
                 if is_player && self.tick % 24 == 0 {
@@ -1401,8 +1459,7 @@ impl RaceSession {
             } else {
                 // Hard wall bounce (never traps speed at 0)
                 self.racers[idx].speed = (self.racers[idx].speed * 0.60).max(12.0);
-                self.racers[idx].heading = seg_yaw;
-                self.racers[idx].drifting = false;
+                self.racers[idx].reset_steering(seg_yaw);
                 self.racers[idx].water_level = (self.racers[idx].water_level - 0.16).max(0.0);
                 if is_player {
                     self.cam_shake = self.cam_shake.max(0.50);
@@ -1414,10 +1471,8 @@ impl RaceSession {
         // Manual Reset (R / Y) puts racer squarely back on center line
         if inp.reset {
             self.racers[idx].pos = seg.pos;
-            self.racers[idx].heading = seg.fwd.x.atan2(seg.fwd.z);
+            self.racers[idx].reset_steering(seg.fwd.x.atan2(seg.fwd.z));
             self.racers[idx].speed = (self.racers[idx].speed * 0.5).max(16.0);
-            self.racers[idx].drifting = false;
-            self.racers[idx].slip_angle = 0.0;
         }
 
         // Boost Pads check
@@ -1472,7 +1527,7 @@ impl RaceSession {
                 -self.racers[idx].visual_yaw.cos(),
             );
             if self.racers[idx].drifting && self.tick % 3 == 0 {
-                let is_blue = self.racers[idx].drift_time > 0.45;
+                let is_blue = (0.35..=0.53).contains(&self.racers[idx].slip_angle.abs());
                 self.particles.push(Particle {
                     pos: ppos + back * 1.05 + v3(0.0, 0.22, 0.0),
                     vel: back * 3.5
@@ -1679,8 +1734,7 @@ impl RaceSession {
         let seg = self.track.sample(grid_s(p_slot));
         let mut p = player_base;
         p.pos = seg.pos + seg.right * grid_lat(p_slot);
-        p.heading = seg.fwd.x.atan2(seg.fwd.z);
-        p.visual_yaw = p.heading;
+        p.reset_steering(seg.fwd.x.atan2(seg.fwd.z));
         p.speed = 0.0;
         p.lap = 0;
         p.s = seg.s;
@@ -1852,9 +1906,9 @@ impl RaceSession {
         if eff == RaceMode::TimeAttack {
             if rec.best_ms.is_none_or(|b| out.time_ms < b) {
                 rec.best_ms = Some(out.time_ms);
-                rec.pb_ghost = self.recorder.to_bytes();
                 out.new_pb = true;
             }
+            rec.record_ghost(out.time_ms, self.recorder.to_bytes());
             rec.best_medal = rec.best_medal.max(out.medal);
             for (saved, now) in rec.best_sectors.iter_mut().zip(self.best_sectors) {
                 if now > 0 && (*saved == 0 || now < *saved) {
@@ -2002,8 +2056,9 @@ mod tests {
         }
         assert!(sim.player().drifting);
         assert!(sim.player().nitro_gauge > 0.08 || sim.player().nitro_bottles > 0);
+        let entry_slip = sim.player().slip_angle.abs();
 
-        // Counter-steer left -> triggers Cut-Drift + opens mini & double boost windows
+        // Holding drift and counter-steering starts to unwind the slide.
         let cut = RaceInput {
             throttle: true,
             steer: -1,
@@ -2011,9 +2066,21 @@ mod tests {
             ..Default::default()
         };
         sim.step(cut, &reg);
+        assert!(sim.player().drifting);
+        assert_eq!(sim.player().cut_count, 0);
+
+        // Release for two frames at 60 Hz, then tap again to cut.
+        for _ in 0..4 {
+            sim.step(RaceInput { drift: false, ..cut }, &reg);
+        }
+        assert!(sim.player().drifting);
+        assert!(sim.player().slip_angle.abs() < entry_slip, "counter-steer should open the slide");
+        sim.step(cut, &reg);
         assert!(!sim.player().drifting);
         assert_eq!(sim.player().cut_count, 1);
         assert!(sim.player().mini_window > 0.0);
+        sim.step(cut, &reg);
+        assert!(!sim.player().drifting, "a held cut must not start a second slide");
 
         // Release throttle 1 tick then tap -> Mini-Boost!
         sim.step(RaceInput::default(), &reg);
@@ -2044,6 +2111,43 @@ mod tests {
         sim.step(drag, &reg);
         assert_eq!(sim.player().drag_count, 1);
         assert!(sim.player().nitro_active_t > 1.0);
+    }
+
+    #[test]
+    fn drift_turn_in_carries_momentum_and_countersteer_recovers() {
+        let reg = Registry::load().unwrap();
+        let save = SaveData::fresh(&reg);
+        let gas = RaceInput { throttle: true, ..Default::default() };
+
+        for steer in [-1, 1] {
+            let mut sim = RaceSession::new(&reg, &save, RaceMode::DriftLab, "drift_lab", None, None);
+            sim.racers[0].speed = 32.0;
+            let heading = sim.player().heading;
+            sim.step(RaceInput { drift: true, ..gas }, &reg);
+            for _ in 0..5 {
+                sim.step(gas, &reg);
+            }
+            let turn = RaceInput { steer, ..gas };
+            for _ in 0..8 {
+                sim.step(turn, &reg);
+            }
+            let player = sim.player();
+            assert!(player.drifting, "a tap just before steering should start a slide");
+            assert!(player.slip_angle * f32::from(steer) < -0.15);
+            let path_yaw = player.vel.x.atan2(player.vel.z);
+            let body_turn = wrap_angle(player.visual_yaw - heading).abs();
+            let travel_turn = wrap_angle(path_yaw - heading).abs();
+            assert!(body_turn > travel_turn + 0.12, "the chassis should lead the travel path");
+
+            let counter = RaceInput { steer: -steer, ..gas };
+            for _ in 0..24 {
+                sim.step(counter, &reg);
+            }
+            assert!(!sim.player().drifting);
+            assert!(sim.player().slip_angle.abs() < 0.055);
+            assert_eq!(sim.player().cut_count, 0);
+            assert_eq!(sim.player().mini_window, 0.0, "a brief slide cannot earn a mini boost");
+        }
     }
 
     #[test]

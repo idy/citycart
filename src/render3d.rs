@@ -216,11 +216,12 @@ pub struct Renderer3D {
     bound_vao: u32,
     bound_tex: u32,
 
-    // Smooth PopKart camera + skidmarks
+    // Chase camera and tire marks
     pub cam_pos: V3,
     pub cam_target: V3,
     pub cam_yaw: f32,
     pub cam_initialized: bool,
+    cam_last_time: f32,
     skids: VecDeque<SkidMark>,
     last_skid_l: Option<V3>,
     last_skid_r: Option<V3>,
@@ -594,6 +595,7 @@ impl Renderer3D {
             cam_target: V3::ZERO,
             cam_yaw: 0.0,
             cam_initialized: false,
+            cam_last_time: 0.0,
             skids: VecDeque::with_capacity(MAX_SKIDS),
             last_skid_l: None,
             last_skid_r: None,
@@ -1391,32 +1393,37 @@ impl Renderer3D {
     }
 
     /// Batches ALL drift skidmarks + spark streaks + smoke puffs into 1 single rlgl immediate draw!
-    fn draw_fx_batch(&mut self, sim: &RaceSession, cam_right: V3, cam_up: V3) {
+    fn draw_fx_batch(&mut self, sim: &RaceSession, cam_right: V3, cam_up: V3, frame_dt: f32) {
         let p = sim.player();
-        // Record smooth twin tire skidmarks behind player rear wheels while drifting
-        if p.drifting && p.speed > 14.0 {
+        // Keep the marks connected while the rear tires are sliding back into line.
+        let slip = p.slip_angle.abs();
+        if slip > 0.10 && p.speed > 14.0 {
             let right = v3(-p.visual_yaw.cos(), 0.0, p.visual_yaw.sin());
             let back = v3(-p.visual_yaw.sin(), 0.0, -p.visual_yaw.cos());
             let wl = p.pos + back * 0.72 - right * 0.58 + v3(0.0, 0.05, 0.0);
             let wr = p.pos + back * 0.72 + right * 0.58 + v3(0.0, 0.05, 0.0);
             if let (Some(pl), Some(pr)) = (self.last_skid_l, self.last_skid_r) {
-                if (wl - pl).len_sq() > 0.25 && (wl - pl).len_sq() < 25.0 {
-                    if self.skids.len() + 2 >= MAX_SKIDS {
+                let distance_sq = (wl - pl).len_sq();
+                if distance_sq > 0.25 && distance_sq < 25.0 {
+                    if self.skids.len() + 2 > MAX_SKIDS {
                         self.skids.pop_front();
                         self.skids.pop_front();
                     }
+                    let alpha = (slip * 1.5).clamp(0.20, 0.55);
                     self.skids.push_back(SkidMark {
                         a: pl,
                         b: wl,
                         right,
-                        alpha: 0.55,
+                        alpha,
                     });
                     self.skids.push_back(SkidMark {
                         a: pr,
                         b: wr,
                         right,
-                        alpha: 0.55,
+                        alpha,
                     });
+                }
+                if distance_sq > 0.25 {
                     self.last_skid_l = Some(wl);
                     self.last_skid_r = Some(wr);
                 }
@@ -1428,12 +1435,10 @@ impl Renderer3D {
             self.last_skid_l = None;
             self.last_skid_r = None;
         }
-        for s in &mut self.skids {
-            s.alpha = (s.alpha - 0.004).max(0.0);
-        }
-        while self.skids.front().is_some_and(|s| s.alpha <= 0.02) {
-            self.skids.pop_front();
-        }
+        self.skids.retain_mut(|s| {
+            s.alpha -= 0.24 * frame_dt;
+            s.alpha > 0.02
+        });
 
         if self.skids.is_empty() && sim.particles.is_empty() {
             return;
@@ -1576,27 +1581,29 @@ impl Renderer3D {
         self.ensure_track_baked(reg, &sim.track_def, &sim.track);
 
         let p = sim.player();
-        // Smooth PopKart spring camera: lags yaw gently behind drift so you see the kart sliding dramatically!
-        if !self.cam_initialized {
+        let frame_dt = (time_s - self.cam_last_time).clamp(0.0, 0.1);
+        self.cam_last_time = time_s;
+        let yaw_error = wrap_angle(p.heading - self.cam_yaw);
+        let snap = !self.cam_initialized || yaw_error.abs() > 0.85 || p.pos.xz_dist_sq(self.cam_pos) > 25.0 * 25.0;
+        // Follow the kart's path through the bend while the chassis slides across it.
+        if snap {
             self.cam_yaw = p.heading;
         } else {
-            let dy = wrap_angle(p.heading - self.cam_yaw);
-            self.cam_yaw = wrap_angle(self.cam_yaw + dy * 0.14);
+            self.cam_yaw = wrap_angle(self.cam_yaw + yaw_error * (1.0 - (-18.0 * frame_dt).exp()));
         }
         let cam_fwd = v3(self.cam_yaw.sin(), 0.0, self.cam_yaw.cos());
-        let cam_right = cam_fwd.cross(V3::UP).norm();
-        // Subtle lateral swing on drifts shows off side decals & glowing sparks
-        let lat_swing = -p.slip_angle * 1.15;
-        // Higher and a little further back so the whole kart stays in frame.
+        let cam_right = cam_fwd.cross(V3::UP);
+        let lat_swing = (-p.slip_angle * 0.65).clamp(-0.40, 0.40);
         let desired_cam = p.pos - cam_fwd * 6.8 + cam_right * lat_swing + v3(0.0, 3.4, 0.0);
         let desired_tgt = p.pos + cam_fwd * 8.0 + v3(0.0, -0.2, 0.0);
-        if !self.cam_initialized || (desired_cam - self.cam_pos).len() > 28.0 {
+        if snap {
             self.cam_pos = desired_cam;
             self.cam_target = desired_tgt;
             self.cam_initialized = true;
         } else {
-            self.cam_pos = self.cam_pos.lerp(desired_cam, 0.22);
-            self.cam_target = self.cam_target.lerp(desired_tgt, 0.28);
+            let follow = 1.0 - (-24.0 * frame_dt).exp();
+            self.cam_pos = self.cam_pos.lerp(desired_cam, follow);
+            self.cam_target = self.cam_target.lerp(desired_tgt, follow);
         }
 
         let shake = sim.cam_shake;
@@ -1777,7 +1784,7 @@ impl Renderer3D {
 
         // 5. Single-draw batched Skidmarks + Sleek Sparks + Smoke Puffs!
         let cam_up = V3::UP;
-        self.draw_fx_batch(sim, cam_right, cam_up);
+        self.draw_fx_batch(sim, cam_right, cam_up, frame_dt);
 
         self.end_pass(fb_w, fb_h);
     }
