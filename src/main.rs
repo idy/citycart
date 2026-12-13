@@ -9,7 +9,7 @@
 //! - `CITYCART_WINDOW=WxH`: desktop window size (default 1024x768).
 //! - `CITYCART_MUTE=1`: disable audio.
 //! - `CITYCART_AUTOPILOT=1`: AI drives the player kart.
-//! - `CITYCART_CAPTURE=FILE.png` + `CITYCART_SCENE=title|modes|grid|race|garage|style|dealer|rush|f1|license|pause|result|stamp`:
+//! - `CITYCART_CAPTURE=FILE.png` + `CITYCART_SCENE=title|modes|grid|race|boost|impact|garage|style|dealer|rush|f1|license|pause|result|stamp`:
 //!   render one deterministic hidden-window frame to PNG and exit.
 //! - `CITYCART_PROFILE_FRAMES=N`: benchmark N autopilot race frames and print 3D stats.
 
@@ -34,7 +34,7 @@ use crate::input::Controls;
 use crate::registry::Registry;
 use crate::render3d::Renderer3D;
 use crate::screens::{App, Screen};
-use crate::sim::{F1Phase, RaceSession, Technique};
+use crate::sim::{F1Phase, RaceInput, RaceSession, Technique};
 use raylib_sys::{self as ffi, ConfigFlags as F};
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -139,6 +139,36 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
         "grid" => {
             app.start_race(RaceMode::StreetRace, "shanghai_bund", None, None);
             return 4;
+        }
+        "boost" | "impact" => {
+            app.start_race(RaceMode::StreetRace, "shanghai_bund", None, None);
+            if let Some(sim) = &mut app.sim {
+                sim.countdown_t = 0.0;
+                for _ in 0..155 {
+                    let input = sim.autopilot_input(0);
+                    sim.step(input, &app.reg);
+                }
+                sim.sfx_queue.clear();
+                let mut input = RaceInput { throttle: true, ..RaceInput::default() };
+                if scene == "boost" {
+                    let kart = &mut sim.racers[0];
+                    kart.nitro_active_t = 0.0;
+                    kart.nitro_bottles = 1;
+                    kart.prev_nitro = false;
+                    input.nitro = true;
+                } else {
+                    let road = sim.track.segs[60];
+                    let kart = &mut sim.racers[0];
+                    kart.pos = road.pos + road.right * (road.half_width + 0.75);
+                    kart.heading = road.fwd.x.atan2(road.fwd.z) + 1.18;
+                    kart.visual_yaw = kart.heading;
+                    kart.speed = 34.0;
+                    kart.s = road.s;
+                    kart.seg_hint = 60;
+                }
+                sim.step(input, &app.reg);
+            }
+            return 5;
         }
         "race" => {
             // Showcase TOFU-86 mid-drift with sparks & boost on sunlit Shanghai Bund!

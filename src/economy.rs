@@ -398,8 +398,12 @@ pub struct SaveData {
     /// Background music on/off (pause menu).
     #[serde(default = "enabled_by_default")]
     pub music_on: bool,
+    #[serde(default)]
+    pub music_low: bool,
     #[serde(default = "enabled_by_default")]
     pub rumble_on: bool,
+    #[serde(default = "enabled_by_default")]
+    pub motion_fx: bool,
     #[serde(skip)]
     pub save_dir: PathBuf,
     #[serde(skip)]
@@ -430,7 +434,9 @@ impl SaveData {
             novice_boost_assist: true,
             tour_wins: 0,
             music_on: true,
+            music_low: false,
             rumble_on: true,
+            motion_fx: true,
             save_dir: Self::resolve_dir(),
             last_write_failed: false,
         }
@@ -668,6 +674,20 @@ impl SaveData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_saves_keep_music_mute_and_default_to_camera_effects() {
+        let reg = Registry::load().unwrap();
+        let mut saved = serde_json::to_value(SaveData::fresh(&reg)).unwrap();
+        let fields = saved.as_object_mut().unwrap();
+        fields.insert("music_on".to_string(), false.into());
+        fields.remove("music_low");
+        fields.remove("motion_fx");
+        let restored: SaveData = serde_json::from_value(saved).unwrap();
+        assert!(!restored.music_on);
+        assert!(!restored.music_low);
+        assert!(restored.motion_fx);
+    }
 
     #[test]
     fn old_track_records_keep_results_while_recording_a_compatible_ghost() {

@@ -44,6 +44,14 @@ body {
 canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; display: block; outline: 0; touch-action: none; }
 #status { position: absolute; inset: 0; margin: 0; display: grid; place-content: center; color: #fff4df; background: #211b23; }
 #status[hidden] { display: none; }
+#enable-sound {
+  position: absolute; z-index: 1; left: 12px; bottom: 12px;
+  min-height: 40px; padding: 6px 12px;
+  border: 1px solid #e5b56f; border-radius: 6px;
+  color: #fff4de; background: #181519e8;
+  font-size: 14px; font-weight: 650;
+}
+#enable-sound[hidden] { display: none; }
 button {
   appearance: none; border: 1px solid #362a2b; color: inherit; font: inherit;
   cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: none;

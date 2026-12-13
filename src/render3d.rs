@@ -3,7 +3,7 @@
 //! - Direct `rlgl` VAO + uniform binding (zero `ffi::DrawMesh` / `LoadMaterialDefault` overhead)
 //! - Explicit `rlViewport` + `M4::perspective` / `M4::look_at` (pixel-exact on macOS HiDPI & 448x336 FBO)
 //! - Textured `road.png` asphalt + curbs, Bund sidewalks, 512x512 facade-mapped Shanghai buildings,
-//!   drifting tire skidmarks, sleek spark streaks, layered translucent Nitro flames, and 60 FPS handheld LOD.
+//!   one atlas batch for tire marks, drift smoke, directional sparks, and layered exhaust.
 
 use crate::economy::{KartInstance, RaceMode};
 use crate::glb::{
@@ -12,7 +12,7 @@ use crate::glb::{
 };
 use crate::m3::{color_f32, parse_hex_color, rgb, v3, wrap_angle, M4, V3};
 use crate::registry::{Registry, TrackDef};
-use crate::sim::{grid_lat, grid_s, AiStyle, ParticleKind, RaceSession, Racer};
+use crate::sim::{grid_lat, grid_s, AiStyle, Particle, ParticleKind, RaceSession, Racer};
 use crate::track::TrackGeom;
 use raylib_sys::{self as ffi, Color, RenderTexture2D, Shader, Texture2D};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -23,6 +23,9 @@ const MAX_SKIDS: usize = 96;
 const SHADOW_POINTS: usize = 10;
 /// Length of track per roadside-prop batch.
 const PROP_CHUNK_M: f32 = 40.0;
+const FX_TILE: usize = 32;
+const FX_COLS: usize = 4;
+const FX_ROWS: usize = 2;
 
 const VS_BODY: &str = r#"
 attribute vec3 vertexPosition;
@@ -250,10 +253,236 @@ struct SkidMark {
     alpha: f32,
 }
 
+#[derive(Clone, Copy)]
+enum FxTile {
+    Solid,
+    Rubber,
+    Smoke,
+    Spark,
+    Glow,
+    Flash,
+    Jet,
+}
+
+impl FxTile {
+    fn uv(self) -> [[f32; 2]; 4] {
+        let index = self as usize;
+        let u = (index % FX_COLS) as f32;
+        let v = (index / FX_COLS) as f32;
+        // Inset half an atlas texel so bilinear filtering never samples an adjacent tile.
+        let inset = 0.5 / FX_TILE as f32;
+        let u0 = (u + inset) / FX_COLS as f32;
+        let u1 = (u + 1.0 - inset) / FX_COLS as f32;
+        let v0 = (v + inset) / FX_ROWS as f32;
+        let v1 = (v + 1.0 - inset) / FX_ROWS as f32;
+        [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Exhaust {
+    world: M4,
+    road: M4,
+    sockets: [V3; 2],
+    power: f32,
+    phase: f32,
+    tint: Color,
+}
+
+#[derive(Clone, Copy)]
+struct FxView {
+    right: V3,
+    up: V3,
+    forward: V3,
+}
+
+fn fx_alpha(mut color: Color, alpha: f32) -> Color {
+    color.a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    color
+}
+
+fn fx_quad(points: [V3; 4], tile: FxTile, color: Color) {
+    unsafe {
+        ffi::rlColor4ub(color.r, color.g, color.b, color.a);
+        for (p, [u, v]) in points.into_iter().zip(tile.uv()) {
+            ffi::rlTexCoord2f(u, v);
+            ffi::rlVertex3f(p.x, p.y, p.z);
+        }
+    }
+}
+
+fn fx_billboard(center: V3, u: V3, v: V3, tile: FxTile, color: Color) {
+    fx_quad(
+        [center - u - v, center + u - v, center + u + v, center - u + v],
+        tile,
+        color,
+    );
+}
+
+fn fx_ribbon(start: V3, end: V3, across: V3, tile: FxTile, color: Color) {
+    fx_quad(
+        [start - across, end - across, end + across, start + across],
+        tile,
+        color,
+    );
+}
+
+fn draw_fx_particle(pt: &Particle, view: FxView, boost_tint: Color) -> usize {
+    if pt.max_life <= 0.0 {
+        return 0;
+    }
+    let remaining = (pt.life / pt.max_life).clamp(0.0, 1.0);
+    let age = 1.0 - remaining;
+    match pt.kind {
+        ParticleKind::DriftSmoke | ParticleKind::ClunkerSmoke => {
+            let drift = pt.kind == ParticleKind::DriftSmoke;
+            let width = pt.size * (0.74 + age * 1.65);
+            let turn = (pt.vel.x + pt.vel.z * 0.5).sin() * (0.18 + age * 0.32);
+            let (sin, cos) = turn.sin_cos();
+            let side = view.right * cos + view.up * sin;
+            let up = view.up * cos - view.right * sin;
+            let ash = if drift { 0xCCD9E3 } else { 0xAEB6C5 };
+            let opacity = remaining * remaining.sqrt() * smooth(0.0, 0.12, age) * if drift { 0.57 } else { 0.48 };
+            fx_billboard(
+                pt.pos,
+                side * width,
+                up * (width * if drift { 0.62 } else { 0.82 }),
+                FxTile::Smoke,
+                fx_alpha(rgb(ash), opacity),
+            );
+        }
+        ParticleKind::Spark | ParticleKind::ContactSpark | ParticleKind::NitroFlame => {
+            let local_vel = pt.vel - view.forward * pt.vel.dot(view.forward);
+            let axis = if local_vel.len_sq() > 0.12 {
+                local_vel.norm()
+            } else {
+                view.right
+            };
+            let side = view.forward.cross(axis);
+            let contact = pt.kind == ParticleKind::ContactSpark;
+            let boost = pt.kind == ParticleKind::NitroFlame;
+            let color = if contact {
+                rgb(if remaining > 0.52 { 0xFFA745 } else { 0xEB722C })
+            } else if boost {
+                boost_tint
+            } else {
+                rgb(if remaining > 0.64 { 0xD7F6FF } else { 0x51BAF5 })
+            };
+            let scale = pt.size * (0.54 + 0.46 * remaining);
+            let length = scale
+                * if contact {
+                    3.5
+                } else if boost {
+                    3.1
+                } else {
+                    2.5
+                };
+            fx_ribbon(
+                pt.pos - axis * length,
+                pt.pos + axis * (scale * 0.48),
+                side * (scale * if contact { 0.64 } else { 0.55 }),
+                FxTile::Spark,
+                fx_alpha(color, remaining * 0.90),
+            );
+            if contact {
+                fx_billboard(
+                    pt.pos + axis * (scale * 0.16),
+                    view.right * (scale * 0.68),
+                    view.up * (scale * 0.57),
+                    FxTile::Flash,
+                    fx_alpha(rgb(0xFFF3B4), remaining * 0.93),
+                );
+                return 2;
+            }
+        }
+        ParticleKind::ImpactFlash | ParticleKind::BoostFlash => {
+            let impact = pt.kind == ParticleKind::ImpactFlash;
+            let color = if impact { rgb(0xFFA545) } else { boost_tint };
+            let radius = pt.size * (0.55 + 0.9 * age);
+            fx_billboard(
+                pt.pos,
+                view.right * radius,
+                view.up * radius * 0.72,
+                FxTile::Glow,
+                fx_alpha(color, remaining * if impact { 0.88 } else { 0.73 }),
+            );
+            fx_billboard(
+                pt.pos,
+                view.right * (radius * if impact { 0.78 } else { 1.25 }),
+                view.up * (radius * 0.61),
+                FxTile::Flash,
+                fx_alpha(
+                    rgb(if impact { 0xFFF4D2 } else { 0xEDFAFF }),
+                    remaining.powf(if impact { 1.32 } else { 2.0 }) * 0.95,
+                ),
+            );
+            return 2;
+        }
+        ParticleKind::CoinBurst => {
+            let radius = pt.size * (0.40 + 0.60 * remaining);
+            fx_billboard(
+                pt.pos,
+                view.right * radius,
+                view.up * radius,
+                FxTile::Flash,
+                fx_alpha(rgb(0xFFE68F), remaining * 0.84),
+            );
+        }
+    }
+    1
+}
+
+fn draw_exhaust(exhaust: Exhaust, view: FxView, time: f32) -> usize {
+    let back = exhaust.world.transform_dir(v3(0.0, 0.0, -1.0));
+    let lift = exhaust.world.transform_dir(V3::UP);
+    let side = back.cross(view.forward);
+    let side = if side.len_sq() > 0.01 { side.norm() } else { view.right };
+    let flicker = (time * 51.0 + exhaust.phase).sin() * 0.11 + (time * 79.0 + exhaust.phase).sin() * 0.055;
+    let intensity = smooth(0.02, 0.32, exhaust.power);
+    let length = (1.55 + exhaust.power * 2.05) * (1.0 + flicker);
+    let width = 0.24 + exhaust.power * 0.29;
+    let floor = exhaust.road.transform_point(v3(0.0, 0.085, -1.55));
+    fx_billboard(
+        floor,
+        exhaust.road.transform_dir(v3(0.91, 0.0, 0.0)),
+        exhaust.road.transform_dir(v3(0.0, 0.0, 1.18)),
+        FxTile::Glow,
+        fx_alpha(exhaust.tint, intensity * exhaust.power * 0.23),
+    );
+    for socket in exhaust.sockets {
+        let pos = exhaust.world.transform_point(socket);
+        let tail = pos + back * length + lift * (0.11 + exhaust.power * 0.14);
+        let glow = pos + back * 0.32;
+        fx_ribbon(
+            pos,
+            tail,
+            side * width,
+            FxTile::Jet,
+            fx_alpha(exhaust.tint, intensity * 0.85),
+        );
+        fx_ribbon(
+            pos + back * 0.05,
+            pos.lerp(tail, 0.52),
+            side * (width * 0.44),
+            FxTile::Jet,
+            fx_alpha(rgb(0xF2FCFF), intensity * 0.98),
+        );
+        fx_billboard(
+            glow,
+            view.right * (width * 0.83),
+            view.up * (width * 0.67),
+            FxTile::Glow,
+            fx_alpha(exhaust.tint, intensity * 0.52),
+        );
+    }
+    1 + 3 * exhaust.sockets.len()
+}
+
 pub struct Renderer3D {
     shader: Shader,
     locs: ShaderLocs,
     white_tex: OwnedTexture,
+    fx_tex: OwnedTexture,
     pub handheld_mode: bool,
     pub vehicles: HashMap<String, VehicleModel>,
     /// Handheld rival LOD (`ai_glb`), when a vehicle ships one.
@@ -261,7 +490,6 @@ pub struct Renderer3D {
     pub driver: Option<GpuMesh>,
     pub parts: HashMap<String, GpuMesh>,
     building_cpu: HashMap<String, HashMap<String, CpuMesh>>,
-    cone_mesh: GpuMesh,
     coin_mesh: GpuMesh,
     gate_mesh: GpuMesh,
     shadow_mesh: GpuMesh,
@@ -423,31 +651,6 @@ fn push_road_marking(
         track.sample(s).up,
         color,
     );
-}
-
-fn make_flame_cone() -> GpuMesh {
-    let mut m = CpuMesh::default();
-    let segs = 10usize;
-    let tip = v3(0.0, 0.0, -1.25);
-    for i in 0..segs {
-        let a0 = i as f32 * std::f32::consts::TAU / segs as f32;
-        let a1 = (i + 1) as f32 * std::f32::consts::TAU / segs as f32;
-        let p0 = v3(a0.cos() * 0.19, a0.sin() * 0.19, 0.0);
-        let p1 = v3(a1.cos() * 0.19, a1.sin() * 0.19, 0.0);
-        let base = m.positions.len() as u16;
-        for (p, col) in [
-            (p0, [255, 255, 255, 255]),
-            (p1, [255, 255, 255, 255]),
-            (tip, [255, 255, 255, 40]),
-        ] {
-            m.positions.push([p.x, p.y, p.z]);
-            m.normals.push([0.0, 1.0, 0.0]);
-            m.texcoords.push([0.5, 0.5]);
-            m.colors.push(col);
-        }
-        m.indices.extend_from_slice(&[base, base + 1, base + 2]);
-    }
-    m.upload().unwrap()
 }
 
 fn make_coin_mesh() -> GpuMesh {
@@ -644,6 +847,85 @@ fn make_white_tex() -> OwnedTexture {
     }
 }
 
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn make_fx_tex() -> OwnedTexture {
+    let width = FX_COLS * FX_TILE;
+    let height = FX_ROWS * FX_TILE;
+    let mut pixels = vec![255u8; width * height * 4];
+    let tiles = [
+        FxTile::Solid,
+        FxTile::Rubber,
+        FxTile::Smoke,
+        FxTile::Spark,
+        FxTile::Glow,
+        FxTile::Flash,
+        FxTile::Jet,
+    ];
+    for (tile_i, tile) in tiles.into_iter().enumerate() {
+        for y in 0..FX_TILE {
+            for x in 0..FX_TILE {
+                let u = x as f32 * (2.0 / (FX_TILE - 1) as f32) - 1.0;
+                let v = y as f32 * (2.0 / (FX_TILE - 1) as f32) - 1.0;
+                let r = (u * u + v * v).sqrt();
+                let t = (u + 1.0) * 0.5;
+                let alpha = match tile {
+                    FxTile::Solid => 1.0,
+                    FxTile::Rubber => 1.0 - smooth(0.48, 1.0, v.abs()),
+                    FxTile::Smoke => {
+                        let cloud = [
+                            (-0.34, -0.14, 0.58, 0.72),
+                            (0.12, 0.10, 0.70, 0.92),
+                            (0.37, -0.26, 0.45, 0.82),
+                        ];
+                        let soft = cloud.into_iter().fold(0.0f32, |density, (cx, cy, radius, opacity)| {
+                            let d = ((u - cx).powi(2) + (v - cy).powi(2)).sqrt();
+                            density.max((1.0 - smooth(radius * 0.30, radius, d)) * opacity)
+                        });
+                        let curl = 0.88 + 0.12 * (u * 10.7 + (v * 12.0).sin() * 1.3).sin().abs();
+                        soft * curl * (1.0 - smooth(0.88, 1.0, u.abs().max(v.abs())))
+                    }
+                    FxTile::Spark => {
+                        let half_width = 0.08 + 0.64 * t.powi(2);
+                        let feather = 1.0 - smooth(half_width * 0.26, half_width, v.abs());
+                        feather * smooth(0.0, 0.76, t) * (1.0 - smooth(0.77, 1.0, t))
+                    }
+                    FxTile::Glow => (1.0 - smooth(0.0, 0.98, r)).powf(1.55),
+                    FxTile::Flash => {
+                        let width = u.abs().min(v.abs());
+                        let arms = (1.0 - smooth(0.025, 0.18, width)) * (1.0 - smooth(0.05, 0.95, r));
+                        let center = 1.0 - smooth(0.03, 0.32, r);
+                        arms.max(center)
+                    }
+                    FxTile::Jet => {
+                        let width = (0.45 + 0.55 * (t * std::f32::consts::PI).sin()) * (1.0 - t).sqrt();
+                        let feather = 1.0 - smooth(width * 0.24, width.max(0.001), v.abs());
+                        feather * smooth(0.0, 0.07, t) * (1.0 - smooth(0.16, 1.0, t))
+                    }
+                };
+                let tx = (tile_i % FX_COLS) * FX_TILE + x;
+                let ty = (tile_i / FX_COLS) * FX_TILE + y;
+                pixels[(ty * width + tx) * 4 + 3] = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    unsafe {
+        let img = ffi::Image {
+            data: pixels.as_mut_ptr().cast(),
+            width: width as i32,
+            height: height as i32,
+            mipmaps: 1,
+            format: ffi::PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 as i32,
+        };
+        let tex = ffi::LoadTextureFromImage(img);
+        ffi::SetTextureFilter(tex, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32);
+        OwnedTexture { tex }
+    }
+}
+
 impl Renderer3D {
     pub fn new(reg: &Registry) -> Result<Self, String> {
         let handheld_mode =
@@ -730,13 +1012,13 @@ impl Renderer3D {
             shader,
             locs,
             white_tex,
+            fx_tex: make_fx_tex(),
             handheld_mode,
             vehicles,
             ai_vehicles,
             driver,
             parts,
             building_cpu,
-            cone_mesh: make_flame_cone(),
             coin_mesh: make_coin_mesh(),
             gate_mesh: make_gate_arch_mesh(),
             shadow_mesh: make_shadow_disc(),
@@ -1328,14 +1610,12 @@ impl Renderer3D {
         reg: &Registry,
         vehicle_id: &str,
         paint_hex: &str,
-        flame_hex: &str,
         upgrades: [u8; 4],
         clunker: bool,
         world: M4,
         wheel_spin: f32,
         steer_visual: f32,
         slip_angle: f32,
-        boost_glow: f32,
         drs_open: bool,
         is_ghost: bool,
         fast_ai_lod: bool,
@@ -1434,17 +1714,6 @@ impl Renderer3D {
             .get("socket_wing")
             .copied()
             .unwrap_or(v3(0.0, 0.80, -0.82));
-        let s_fx_l = vmodel
-            .sockets
-            .get("socket_fx_l")
-            .copied()
-            .unwrap_or(v3(-0.32, 0.45, -0.98));
-        let s_fx_r = vmodel
-            .sockets
-            .get("socket_fx_r")
-            .copied()
-            .unwrap_or(v3(0.32, 0.45, -0.98));
-
         if let Some((mesh, tris)) = paint_mesh {
             self.draw_raw(mesh, tris, white, paint_col, world);
         }
@@ -1515,35 +1784,6 @@ impl Renderer3D {
                     }
                 }
             }
-
-            // Sleek Layered Nitro Flame Cones (bright inner white core + outer flame hue!)
-            if boost_glow > 0.05 {
-                let cm = self.cone_mesh.mesh;
-                let ct = self.cone_mesh.tris;
-                let fc = parse_hex_color(flame_hex);
-                let sc = 0.45 + boost_glow * 0.58;
-                unsafe {
-                    ffi::rlEnableColorBlend();
-                    ffi::rlDisableDepthMask();
-                }
-                self.set_f32(self.locs.emissive, 1.0);
-                self.set_f32(self.locs.alpha_scale, 0.85);
-                for sp in [s_fx_l, s_fx_r] {
-                    let fm_outer = world
-                        .mul(M4::translate(sp))
-                        .mul(M4::scale(v3(sc * 0.52, sc * 0.52, sc * 0.95)));
-                    self.draw_raw(cm, ct, white, fc, fm_outer);
-                    let fm_inner = world
-                        .mul(M4::translate(sp))
-                        .mul(M4::scale(v3(sc * 0.28, sc * 0.28, sc * 0.65)));
-                    self.draw_raw(cm, ct, white, rgb(0xFFFFFF), fm_inner);
-                }
-                unsafe {
-                    ffi::rlEnableDepthMask();
-                    ffi::rlDisableColorBlend();
-                }
-                self.set_f32(self.locs.emissive, 0.0);
-            }
         }
 
         if is_ghost {
@@ -1556,15 +1796,33 @@ impl Renderer3D {
         self.set_f32(self.locs.rim_amt, 0.0);
     }
 
-    fn draw_fx_batch(&mut self, sim: &RaceSession, shadows: &[M4], cam_right: V3, cam_up: V3, frame_dt: f32) {
+    fn draw_fx_batch(
+        &mut self,
+        sim: &RaceSession,
+        shadows: &[M4],
+        exhausts: &[Exhaust],
+        view: FxView,
+        time_s: f32,
+        frame_dt: f32,
+    ) {
         let p = sim.player();
-        // Keep the marks connected while the rear tires are sliding back into line.
         let slip = p.slip_angle.abs();
         if slip > 0.10 && p.speed > 14.0 {
             let road = road_pose(&sim.track, p);
-            let right = road.transform_dir(v3(-1.0, 0.0, 0.0));
-            let wl = road.transform_point(v3(0.58, 0.05, -0.72));
-            let wr = road.transform_point(v3(-0.58, 0.05, -0.72));
+            let mut wheel_l = v3(0.58, 0.047, -0.72);
+            let mut wheel_r = v3(-0.58, 0.047, -0.72);
+            if let Some(model) = self.vehicles.get(&p.vehicle_id) {
+                for wheel in model.wheels.iter().filter(|w| !w.is_front) {
+                    let track_pos = v3(wheel.pivot.x, 0.047, wheel.pivot.z);
+                    if track_pos.x >= 0.0 {
+                        wheel_l = track_pos;
+                    } else {
+                        wheel_r = track_pos;
+                    }
+                }
+            }
+            let wl = road.transform_point(wheel_l);
+            let wr = road.transform_point(wheel_r);
             if let (Some(pl), Some(pr)) = (self.last_skid_l, self.last_skid_r) {
                 let distance_sq = (wl - pl).len_sq();
                 if distance_sq > 0.25 && distance_sq < 25.0 {
@@ -1572,6 +1830,7 @@ impl Renderer3D {
                         self.skids.pop_front();
                         self.skids.pop_front();
                     }
+                    let right = road.transform_dir(V3::UP).cross((wl - pl).norm()).norm();
                     let alpha = (slip * 1.5).clamp(0.20, 0.55);
                     self.skids.push_back(SkidMark {
                         a: pl,
@@ -1603,26 +1862,35 @@ impl Renderer3D {
             s.alpha > 0.02
         });
 
-        if shadows.is_empty() && self.skids.is_empty() && sim.particles.is_empty() {
+        if shadows.is_empty() && self.skids.is_empty() && sim.particles.is_empty() && exhausts.is_empty() {
             return;
         }
-        // Switch momentarily from custom VAO shader to rlgl's built-in immediate batch (1 draw call!)
+        let mut particles: Vec<_> = sim
+            .particles
+            .iter()
+            .filter(|pt| p.pos.xz_dist_sq(pt.pos) < 95.0 * 95.0 && view.forward.dot(pt.pos - self.cam_pos) > -0.4)
+            .collect();
+        particles.sort_unstable_by(|a, b| view.forward.dot(b.pos).total_cmp(&view.forward.dot(a.pos)));
+        let boost_tint = parse_hex_color(&p.flame_hex);
+
+        // Keep all ground decals and translucent effects in one atlas draw.
         unsafe {
             ffi::rlDisableVertexArray();
             ffi::rlDisableShader();
             ffi::rlEnableColorBlend();
             ffi::rlDisableDepthMask();
             ffi::rlDisableBackfaceCulling();
-            ffi::rlSetTexture(self.white_tex.tex.id);
+            ffi::rlSetTexture(self.fx_tex.tex.id);
             ffi::rlBegin(ffi::RL_QUADS as i32);
-
-            // One shared contact-shadow batch avoids a separate draw on every rival.
-            // Repeat the last vertex to keep the triangular wedges in the quad batch.
-            for pose in shadows {
-                let center = pose.transform_point(v3(0.0, 0.045, 0.0));
-                for i in 0..SHADOW_POINTS {
-                    let a = pose.transform_point(self.shadow_ring[i]);
-                    let b = pose.transform_point(self.shadow_ring[(i + 1) % SHADOW_POINTS]);
+        }
+        let [u, v] = FxTile::Solid.uv()[0];
+        unsafe { ffi::rlTexCoord2f(u, v) };
+        for pose in shadows {
+            let center = pose.transform_point(v3(0.0, 0.045, 0.0));
+            for i in 0..SHADOW_POINTS {
+                let a = pose.transform_point(self.shadow_ring[i]);
+                let b = pose.transform_point(self.shadow_ring[(i + 1) % SHADOW_POINTS]);
+                unsafe {
                     ffi::rlColor4ub(18, 23, 31, 131);
                     ffi::rlVertex3f(center.x, center.y, center.z);
                     ffi::rlColor4ub(18, 23, 31, 0);
@@ -1631,67 +1899,25 @@ impl Renderer3D {
                     ffi::rlVertex3f(b.x, b.y, b.z);
                 }
             }
-
-            // Dark rubber drift skidmarks on asphalt.
-            for sk in &self.skids {
-                let hw = sk.right * 0.14;
-                let a = (sk.alpha * 255.0) as u8;
-                ffi::rlColor4ub(22, 26, 36, a);
-                let p0 = sk.a - hw;
-                let p1 = sk.a + hw;
-                let p2 = sk.b + hw;
-                let p3 = sk.b - hw;
-                ffi::rlVertex3f(p0.x, p0.y, p0.z);
-                ffi::rlVertex3f(p1.x, p1.y, p1.z);
-                ffi::rlVertex3f(p2.x, p2.y, p2.z);
-                ffi::rlVertex3f(p3.x, p3.y, p3.z);
-            }
-
-            // Billboarded sparks and smoke share the same texture.
-            for pt in &sim.particles {
-                let k = (pt.life / pt.max_life).clamp(0.0, 1.0);
-                let (col, rx, ry) = match pt.kind {
-                    ParticleKind::Spark => (rgb(0x38BDF8), 0.16 * k, 0.05 * k),
-                    ParticleKind::ContactSpark => (
-                        Color {
-                            r: 255,
-                            g: (140.0 + 105.0 * k) as u8,
-                            b: (58.0 + 155.0 * k) as u8,
-                            a: 255,
-                        },
-                        pt.size * 1.5 * k,
-                        pt.size * 0.50 * k,
-                    ),
-                    ParticleKind::NitroFlame => (parse_hex_color(&p.flame_hex), 0.14 * k, 0.06 * k),
-                    ParticleKind::DriftSmoke => (
-                        rgb(0xF1F5F9),
-                        pt.size * (0.65 + (1.0 - k) * 0.8),
-                        pt.size * (0.65 + (1.0 - k) * 0.8),
-                    ),
-                    ParticleKind::ClunkerSmoke => (
-                        rgb(0xCBD5E1),
-                        pt.size * (0.8 + (1.0 - k) * 1.1),
-                        pt.size * (0.8 + (1.0 - k) * 1.1),
-                    ),
-                    ParticleKind::CoinBurst => (rgb(0xFACC15), 0.14 * k, 0.14 * k),
-                };
-                let alpha =
-                    (k * match pt.kind {
-                        ParticleKind::DriftSmoke | ParticleKind::ClunkerSmoke => 0.48,
-                        _ => 0.90,
-                    } * 255.0) as u8;
-                ffi::rlColor4ub(col.r, col.g, col.b, alpha);
-                let u = cam_right * rx;
-                let v = cam_up * ry;
-                let c0 = pt.pos - u - v;
-                let c1 = pt.pos + u - v;
-                let c2 = pt.pos + u + v;
-                let c3 = pt.pos - u + v;
-                ffi::rlVertex3f(c0.x, c0.y, c0.z);
-                ffi::rlVertex3f(c1.x, c1.y, c1.z);
-                ffi::rlVertex3f(c2.x, c2.y, c2.z);
-                ffi::rlVertex3f(c3.x, c3.y, c3.z);
-            }
+        }
+        for sk in &self.skids {
+            fx_ribbon(
+                sk.a,
+                sk.b,
+                sk.right * 0.15,
+                FxTile::Rubber,
+                fx_alpha(rgb(0x161A23), sk.alpha),
+            );
+        }
+        let exhaust_quads = exhausts
+            .iter()
+            .map(|&exhaust| draw_exhaust(exhaust, view, time_s))
+            .sum::<usize>();
+        let particle_quads = particles
+            .into_iter()
+            .map(|pt| draw_fx_particle(pt, view, boost_tint))
+            .sum::<usize>();
+        unsafe {
             ffi::rlEnd();
             ffi::rlDrawRenderBatchActive();
             ffi::rlEnableBackfaceCulling();
@@ -1699,7 +1925,7 @@ impl Renderer3D {
             ffi::rlDisableColorBlend();
         }
         self.last_draws += 1;
-        self.last_tris += (shadows.len() * SHADOW_POINTS + self.skids.len() + sim.particles.len()) * 2;
+        self.last_tris += (shadows.len() * SHADOW_POINTS + self.skids.len() + particle_quads + exhaust_quads) * 2;
         self.bound_vao = 0;
         self.bound_tex = 0;
     }
@@ -1805,20 +2031,22 @@ impl Renderer3D {
             self.cam_target = self.cam_target.lerp(desired_tgt, follow);
         }
 
-        let shake = sim.cam_shake;
+        let shake = if sim.motion_fx { sim.cam_shake } else { 0.0 };
         let shake_v = if shake > 0.01 {
-            v3(
-                (time_s * 43.0).sin() * shake * 0.20,
-                (time_s * 57.0).cos() * shake * 0.14,
-                0.0,
-            )
+            cam_right * ((time_s * 38.0).sin() * shake * 0.26) + V3::UP * ((time_s * 53.0).cos() * shake * 0.13)
         } else {
             V3::ZERO
         };
 
         let fog_col = self.baked.as_ref().map(|b| b.fog_color).unwrap_or(rgb(0xBFE5FA));
-        let eye = self.cam_pos + shake_v;
-        let fovy = 57.0 + sim.fov_kick + 8.0 * grid;
+        let impact = if sim.motion_fx {
+            sim.impact_side * (sim.impact_fx_t / 0.23).clamp(0.0, 1.0).powi(2) * 0.34
+        } else {
+            0.0
+        };
+        let eye = self.cam_pos + shake_v - cam_right * impact;
+        let kick = if sim.motion_fx { sim.fov_kick } else { 0.0 };
+        let fovy = 57.0 + kick + 8.0 * grid;
         let view = RaceView::new(eye, self.cam_target, fovy, vp_w.max(1) as f32 / vp_h.max(1) as f32);
         self.begin_pass(eye, self.cam_target, fovy, vp_x, vp_y, vp_w, vp_h, fog_col, 80.0, 340.0);
 
@@ -1925,6 +2153,7 @@ impl Renderer3D {
         // 4. Racers (Player, AI, and translucent PB Ghost)
         let racer_reach = if self.handheld_mode { 115.0 } else { 200.0 };
         let mut shadows = Vec::with_capacity(sim.racers.len());
+        let mut exhausts = Vec::with_capacity(sim.racers.len());
         for (ri, r) in sim.racers.iter().enumerate() {
             let bounds = Bounds {
                 center: r.pos + v3(0.0, 1.0, 0.0),
@@ -1942,26 +2171,44 @@ impl Renderer3D {
                 shadows.push(road);
             }
             let world = road.mul(M4::rot_z(r.roll));
-            let glow = if r.nitro_active_t > 0.0 {
-                1.0
-            } else if r.mini_boost_t > 0.0 || r.pad_boost_t > 0.0 {
-                0.65
+            let power = if r.nitro_active_t > 0.0 {
+                smooth(0.0, 0.20, r.nitro_active_t)
             } else {
-                0.0
+                smooth(0.0, 0.16, r.mini_boost_t.max(r.pad_boost_t)) * 0.55
             };
+            if power > 0.02
+                && r.style != AiStyle::Ghost
+                && (ri == 0 || !self.handheld_mode || r.pos.xz_dist_sq(eye) < 36.0 * 36.0)
+            {
+                let sockets = self.vehicles.get(&r.vehicle_id).map(|v| &v.sockets);
+                let exhaust_socket = |name, fallback| sockets.and_then(|v| v.get(name)).copied().unwrap_or(fallback);
+                exhausts.push(Exhaust {
+                    world,
+                    road,
+                    sockets: [
+                        exhaust_socket("socket_fx_l", v3(-0.32, 0.45, -0.98)),
+                        exhaust_socket("socket_fx_r", v3(0.32, 0.45, -0.98)),
+                    ],
+                    power,
+                    phase: ri as f32 * 1.47,
+                    tint: if r.nitro_active_t > 0.0 {
+                        parse_hex_color(&r.flame_hex)
+                    } else {
+                        rgb(0xFFAE4A)
+                    },
+                });
+            }
             let fast_ai_lod = self.handheld_mode && ri > 0;
             self.draw_kart_instance(
                 reg,
                 &r.vehicle_id,
                 &r.paint_hex,
-                &r.flame_hex,
                 r.upgrade_levels,
                 r.clunker,
                 world,
                 r.wheel_spin,
                 r.steer_visual,
                 r.slip_angle,
-                glow,
                 r.drs_active,
                 r.style == AiStyle::Ghost,
                 fast_ai_lod,
@@ -1969,9 +2216,14 @@ impl Renderer3D {
             );
         }
 
-        // 5. Single-draw batched Skidmarks + Sleek Sparks + Smoke Puffs!
-        let cam_up = V3::UP;
-        self.draw_fx_batch(sim, &shadows, cam_right, cam_up, frame_dt);
+        let forward = (self.cam_target - eye).norm();
+        let right = forward.cross(V3::UP).norm();
+        let fx_view = FxView {
+            right,
+            up: right.cross(forward),
+            forward,
+        };
+        self.draw_fx_batch(sim, &shadows, &exhausts, fx_view, time_s, frame_dt);
 
         self.end_pass(fb_w, fb_h);
     }
@@ -2029,7 +2281,6 @@ impl Renderer3D {
             reg,
             &kart.vehicle_id,
             &kart.paint,
-            &kart.flame,
             [
                 kart.upgrades.engine,
                 kart.upgrades.wheels,
@@ -2038,7 +2289,6 @@ impl Renderer3D {
             ],
             kart.clunker,
             kart_world,
-            0.0,
             0.0,
             0.0,
             0.0,

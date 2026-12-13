@@ -6,7 +6,11 @@
 <link rel="stylesheet" href="./handheld.css">
 <main class="handheld">
   <section class="bezel" aria-label="Game screen">
-    <div class="screen"><canvas id="canvas" width="1024" height="576" tabindex="0" aria-label="CityCart · 城市卡丁车"></canvas><p id="status" role="status">Loading…</p></div>
+    <div class="screen">
+      <canvas id="canvas" width="1024" height="576" tabindex="0" aria-label="CityCart · 城市卡丁车"></canvas>
+      <p id="status" role="status">Loading…</p>
+      <button id="enable-sound" type="button" hidden>Enable sound</button>
+    </div>
   </section>
   <div class="grip left" role="group" aria-label="Left game controls">
     <button class="shoulder" data-button="l">L</button>

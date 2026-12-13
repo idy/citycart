@@ -54,6 +54,7 @@ const SEED_GLYPHS: &[&str] = &[
     "小喷 双喷 断位漂移 拖漂 贴墙漂 尾流加速 起步超级喷 氮气推进 完赛 冠军 银牌 铜牌 金牌 新纪录 语言 暂停 继续 重开 返回",
     "小黄车押金 豆腐店 速度 漂移 集气 氮气 里程 剩余 确认 返回 切换 旋转 考核通过 水杯 辅助 开关 积分榜 下一轮",
     "反打方向回正 绿灯时按油门 松开再点油门 震动反馈",
+    "背景音乐 标准 配乐 音量 镜头特效 油门小喷窗口 正在漂移 加速带 最后一圈",
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:/-+%!?()[]#·×✓⚠",
 ];
 
@@ -196,31 +197,49 @@ pub fn draw_sky_backdrop(top: Color, horizon: Color, time_s: f32) {
     }
 }
 
-/// Short speed streaks stream past the sides during a boost.
+/// Directional speed streaks along the edge, leaving the road and target clear.
 pub fn draw_speedlines(intensity: f32, time_s: f32, accent: Color) {
     if intensity <= 0.05 {
         return;
     }
     let cx = W * 0.5;
-    let cy = H * 0.48;
+    let cy = H * 0.50;
     unsafe {
-        for i in 0..18 {
+        for i in 0..26 {
             let side = if i % 2 == 0 { -1.0 } else { 1.0 };
             let lane = ((i * 19) % 31) as f32 / 30.0;
-            let phase = (time_s * (2.5 + lane * 1.5) + i as f32 * 0.37).fract();
-            let x = side;
-            let y = (lane - 0.45) * 1.35;
-            let r0 = 218.0 + 124.0 * phase;
-            let r1 = r0 + 13.0 + 36.0 * phase;
-            let alpha = intensity * 0.52 * (4.0 * phase * (1.0 - phase));
+            let phase = (time_s * (2.15 + lane * 2.1) + i as f32 * 0.37).fract();
+            let y = (lane - 0.48) * 1.78;
+            let r0 = 192.0 + 153.0 * phase;
+            let r1 = r0 + 18.0 + (36.0 + intensity * 37.0) * phase;
+            let alpha = intensity * (0.29 + 0.49 * lane) * (4.0 * phase * (1.0 - phase));
             ffi::DrawLineEx(
-                Vector2 { x: cx + x * r0, y: cy + y * r0 },
-                Vector2 { x: cx + x * r1, y: cy + y * r1 },
-                1.0 + phase,
-                with_alpha(accent, alpha),
+                Vector2 { x: cx + side * r0, y: cy + y * r0 },
+                Vector2 { x: cx + side * r1, y: cy + y * r1 },
+                1.1 + intensity * phase * 2.0,
+                with_alpha(if i % 5 < 2 { pal::WHITE } else { accent }, alpha),
             );
         }
     }
+}
+
+pub fn draw_contact_edges(color: Color, intensity: f32, side: f32) {
+    let width = (18.0 + intensity * 61.0) as i32;
+    let alpha = intensity * 0.65;
+    let left = with_alpha(color, alpha * (0.57 - 0.43 * side));
+    let right = with_alpha(color, alpha * (0.57 + 0.43 * side));
+    let clear = with_alpha(color, 0.0);
+    unsafe {
+        ffi::DrawRectangleGradientH(0, 46, width, H as i32 - 96, left, clear);
+        ffi::DrawRectangleGradientH(W as i32 - width, 46, width, H as i32 - 96, clear, right);
+    }
+}
+
+/// Quiet matte surround for data that must stay legible over a moving road.
+pub fn race_card(x: f32, y: f32, w: f32, h: f32) {
+    rrect(x + 1.0, y + 2.0, w, h, 6.0, rgba(0x071019, 0.54));
+    rrect(x, y, w, h, 6.0, rgba(0x101923, 0.94));
+    rrect(x + 6.0, y + 1.0, w - 12.0, 1.0, 0.0, rgba(0xCEEAFF, 0.29));
 }
 
 pub fn rrect(x: f32, y: f32, w: f32, h: f32, radius: f32, fill: Color) {
@@ -830,15 +849,14 @@ pub fn rays(cx: f32, cy: f32, radius: f32, count: usize, rot: f32, col: Color) {
     }
 }
 
-/// Screen wipe: a slanted ink band edged in red and yellow with checker
-/// borders, crossing left to right while `t` goes 0..1 (covering at 0.5).
+/// A track-stripe wipe covers the screen at the scene cut.
 pub fn wipe(t: f32) {
     if t <= 0.0 || t >= 1.0 {
         return;
     }
     let e = ease_in_out(t);
     let bw = W * 1.5;
-    let lean = H * 0.3;
+    let lean = H * 0.22;
     let x = -bw - lean + (W + bw + 2.0 * lean) * e;
     let band = |l: f32, r: f32, col: Color| {
         quad(
@@ -850,12 +868,16 @@ pub fn wipe(t: f32) {
             col,
         );
     };
-    band(x - 14.0, x, pal::RED);
-    band(x + bw, x + bw + 14.0, pal::GOLD);
-    band(x, x + bw, INK);
-    let cell = 20.0;
+    band(x - 12.0, x - 4.0, rgb(0x294656));
+    band(x - 4.0, x, rgb(0x80DFEA));
+    band(x + bw, x + bw + 4.0, rgb(0xFFCE79));
+    band(x + bw + 4.0, x + bw + 12.0, rgb(0x34495B));
+    band(x, x + bw, rgb(0x141D27));
+    band(x + 35.0, x + 36.0, rgb(0x445765));
+    band(x + bw - 36.0, x + bw - 35.0, rgb(0x445765));
+    let cell = 12.0;
     let rows = (H / cell).ceil() as i32 + 1;
-    for (edge, flip) in [(x, 0), (x + bw - 2.0 * cell, 1)] {
+    for (edge, flip) in [(x + 7.0, 0), (x + bw - 2.0 * cell - 7.0, 1)] {
         for j in 0..rows {
             for k in 0..2 {
                 if (j + k + flip) % 2 == 0 {
@@ -870,8 +892,8 @@ pub fn wipe(t: f32) {
                     v2(l + cell + sh0, y0),
                     v2(l + cell + sh1, y0 + cell),
                     v2(l + sh1, y0 + cell),
-                    pal::CREAM,
-                    pal::CREAM,
+                    rgb(0xB7C9D5),
+                    rgb(0x728998),
                 );
             }
         }

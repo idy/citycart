@@ -153,27 +153,27 @@ pub enum Technique {
 impl Technique {
     pub fn label(self, zh: bool) -> &'static str {
         match (self, zh) {
-            (Technique::Drift, true) => "漂移 DRIFT",
+            (Technique::Drift, true) => "漂移",
             (Technique::Drift, false) => "DRIFT",
-            (Technique::MiniBoost, true) => "小喷 MINI BOOST!",
+            (Technique::MiniBoost, true) => "小喷",
             (Technique::MiniBoost, false) => "MINI BOOST!",
-            (Technique::DoubleBoost, true) => "双喷 DOUBLE BOOST!!",
+            (Technique::DoubleBoost, true) => "双喷",
             (Technique::DoubleBoost, false) => "DOUBLE BOOST!!",
-            (Technique::CutDrift, true) => "断位漂移 CUT DRIFT!",
+            (Technique::CutDrift, true) => "断位漂移",
             (Technique::CutDrift, false) => "CUT DRIFT!",
-            (Technique::DragDrift, true) => "拖漂 DRAG DRIFT!",
+            (Technique::DragDrift, true) => "拖漂",
             (Technique::DragDrift, false) => "DRAG DRIFT!",
-            (Technique::WallSlide, true) => "贴墙漂 WALL SLIDE",
+            (Technique::WallSlide, true) => "贴墙漂",
             (Technique::WallSlide, false) => "WALL SLIDE",
-            (Technique::Drafting, true) => "尾流加速 DRAFTING",
+            (Technique::Drafting, true) => "尾流加速",
             (Technique::Drafting, false) => "DRAFTING!",
-            (Technique::LaunchBoost, true) => "起步超级喷 LAUNCH!",
+            (Technique::LaunchBoost, true) => "起步喷射",
             (Technique::LaunchBoost, false) => "SUPER LAUNCH!",
-            (Technique::Nitro, true) => "氮气推进 NITRO!",
+            (Technique::Nitro, true) => "氮气推进",
             (Technique::Nitro, false) => "NITRO BOOST!",
             (Technique::Drs, true) => "DRS 开启!",
             (Technique::Drs, false) => "DRS OPEN!",
-            (Technique::PitComplete, true) => "换胎完成 BOX OUT!",
+            (Technique::PitComplete, true) => "换胎完成",
             (Technique::PitComplete, false) => "PIT STOP DONE!",
         }
     }
@@ -192,11 +192,13 @@ pub enum AiStyle {
 pub enum SfxEvent {
     CountdownBeep,
     CountdownGo,
+    LaunchBoost,
     DriftBite,
     DriftCut,
     MiniBoost,
     DoubleBoost,
     NitroFire,
+    PadBoost,
     CoinPickup,
     GatePass,
     KartContact,
@@ -205,6 +207,7 @@ pub enum SfxEvent {
     ClunkerCough,
     PitComplete,
     LapChime,
+    FinalLap,
     FinishFanfare,
 }
 
@@ -222,9 +225,11 @@ pub struct Particle {
 pub enum ParticleKind {
     Spark,
     ContactSpark,
+    ImpactFlash,
     DriftSmoke,
     ClunkerSmoke,
     NitroFlame,
+    BoostFlash,
     CoinBurst,
 }
 
@@ -763,6 +768,9 @@ pub struct RaceSession {
     pub applied_to_save: bool,
     pub cam_shake: f32,
     pub fov_kick: f32,
+    pub motion_fx: bool,
+    pub impact_side: f32,
+    pub impact_fx_t: f32,
     contact_cooldown: f32,
     lap_started_s: Option<f32>,
     pub best_lap_ms: Option<u32>,
@@ -913,6 +921,9 @@ impl RaceSession {
             applied_to_save: false,
             cam_shake: 0.0,
             fov_kick: 0.0,
+            motion_fx: save.motion_fx,
+            impact_side: 0.0,
+            impact_fx_t: 0.0,
             contact_cooldown: 0.0,
             lap_started_s: None,
             best_lap_ms: None,
@@ -1090,6 +1101,7 @@ impl RaceSession {
         }
         self.tick = self.tick.wrapping_add(1);
         self.cam_shake = (self.cam_shake - SIM_DT * 2.8).max(0.0);
+        self.impact_fx_t = (self.impact_fx_t - SIM_DT).max(0.0);
         self.contact_cooldown = (self.contact_cooldown - SIM_DT).max(0.0);
         if let Some((_, _, _, ref mut t)) = self.split {
             *t -= SIM_DT;
@@ -1195,7 +1207,7 @@ impl RaceSession {
         let p = &self.racers[0];
         let target_fov = if p.nitro_active_t > 0.0 || p.drs_active {
             10.5
-        } else if p.mini_boost_t > 0.0 {
+        } else if p.mini_boost_t > 0.0 || p.pad_boost_t > 0.0 {
             5.5
         } else {
             0.0
@@ -1241,28 +1253,61 @@ impl RaceSession {
                     self.contact_cooldown = 0.18;
                     self.cam_shake = self.cam_shake.max((0.10 + closing * 0.018).min(0.36));
                     self.sfx_queue.push_back(SfxEvent::KartContact);
-                    self.spawn_contact_sparks(point, normal);
+                    self.spawn_contact_sparks(point, normal, (0.42 + closing * 0.035).min(0.78));
                 }
             }
         }
     }
 
-    fn spawn_contact_sparks(&mut self, point: V3, normal: V3) {
+    fn spawn_contact_sparks(&mut self, point: V3, normal: V3, strength: f32) {
+        let heading = self.player().heading;
+        self.impact_side = normal.dot(v3(-heading.cos(), 0.0, heading.sin()));
+        self.impact_fx_t = 0.11 + 0.12 * strength;
+        let point = point + v3(0.0, 0.25, 0.0);
+        if self.particles.len() < 110 {
+            self.particles.push(Particle {
+                pos: point,
+                vel: V3::ZERO,
+                life: 0.13,
+                max_life: 0.13,
+                size: 0.22 + 0.56 * strength,
+                kind: ParticleKind::ImpactFlash,
+            });
+        }
         let tangent = normal.cross(V3::UP);
-        for k in 0..3 {
+        for k in 0..5 {
             if self.particles.len() >= 110 {
                 break;
             }
             let f = k as f32;
             self.particles.push(Particle {
-                pos: point + v3(0.0, 0.26, 0.0),
-                vel: normal * (-2.0 - f) + tangent * (f - 1.0) * 5.0 + v3(0.0, 0.9 + f, 0.0),
-                life: 0.18,
-                max_life: 0.18,
-                size: 0.15,
+                pos: point,
+                vel: (normal * (-3.0 - f) + tangent * (f - 2.0) * 4.0) * (0.75 + strength * 0.60)
+                    + v3(0.0, 1.2 + 0.8 * f, 0.0),
+                life: 0.24 + f * 0.008,
+                max_life: 0.24 + f * 0.008,
+                size: 0.22 + strength * 0.18,
                 kind: ParticleKind::ContactSpark,
             });
         }
+    }
+
+    fn boost_feedback(&mut self, event: SfxEvent, strength: f32) {
+        self.sfx_queue.push_back(event);
+        if self.particles.len() >= 110 {
+            return;
+        }
+        let kart = self.player();
+        let rear = v3(-kart.visual_yaw.sin(), 0.0, -kart.visual_yaw.cos());
+        let life = 0.16 + 0.08 * strength;
+        self.particles.push(Particle {
+            pos: kart.pos + rear * 1.03 + v3(0.0, 0.34, 0.0),
+            vel: kart.vel * 0.38 + rear * 4.2,
+            life,
+            max_life: life,
+            size: 0.30 + 0.55 * strength,
+            kind: ParticleKind::BoostFlash,
+        });
     }
 
     fn step_racer(
@@ -1289,7 +1334,7 @@ impl RaceSession {
                 self.racers[idx].mini_boost_power = bonus;
                 self.racers[idx].trigger_tech(Technique::LaunchBoost);
                 if is_player {
-                    self.sfx_queue.push_back(SfxEvent::DoubleBoost);
+                    self.boost_feedback(SfxEvent::LaunchBoost, 0.90);
                     self.cam_shake = 0.35;
                 }
             } else if self.race_time_s > launch_window {
@@ -1387,7 +1432,7 @@ impl RaceSession {
                 self.racers[idx].trigger_tech(Technique::Nitro);
             }
             if is_player {
-                self.sfx_queue.push_back(SfxEvent::NitroFire);
+                self.boost_feedback(SfxEvent::NitroFire, 1.0);
                 self.cam_shake = self.cam_shake.max(0.30);
             }
         }
@@ -1440,7 +1485,7 @@ impl RaceSession {
             self.racers[idx].mini_count += 1;
             self.racers[idx].trigger_tech(Technique::MiniBoost);
             if is_player {
-                self.sfx_queue.push_back(SfxEvent::MiniBoost);
+                self.boost_feedback(SfxEvent::MiniBoost, 0.48);
             }
         } else if self.racers[idx].double_window > 0.0 && throttle_edge && self.racers[idx].mini_boost_t < 0.45 {
             self.racers[idx].double_window = 0.0;
@@ -1449,7 +1494,7 @@ impl RaceSession {
             self.racers[idx].double_count += 1;
             self.racers[idx].trigger_tech(Technique::DoubleBoost);
             if is_player {
-                self.sfx_queue.push_back(SfxEvent::DoubleBoost);
+                self.boost_feedback(SfxEvent::DoubleBoost, 0.75);
                 self.cam_shake = self.cam_shake.max(0.22);
             }
         }
@@ -1555,7 +1600,8 @@ impl RaceSession {
                     if self.contact_cooldown == 0.0 {
                         self.contact_cooldown = 0.18;
                         self.sfx_queue.push_back(SfxEvent::WallScrape);
-                        self.spawn_contact_sparks(self.racers[idx].pos - seg.right * inward.signum(), seg.right * -inward.signum());
+                        let normal = seg.right * -inward.signum();
+                        self.spawn_contact_sparks(self.racers[idx].pos + normal, normal, 0.36);
                     }
                 }
             } else {
@@ -1568,7 +1614,8 @@ impl RaceSession {
                     if self.contact_cooldown == 0.0 {
                         self.contact_cooldown = 0.18;
                         self.sfx_queue.push_back(SfxEvent::WallImpact);
-                        self.spawn_contact_sparks(self.racers[idx].pos - seg.right * inward.signum(), seg.right * -inward.signum());
+                        let normal = seg.right * -inward.signum();
+                        self.spawn_contact_sparks(self.racers[idx].pos + normal, normal, 1.0);
                     }
                 }
             }
@@ -1582,15 +1629,13 @@ impl RaceSession {
         }
 
         // Boost Pads check
-        for pad in &self.track.boost_pads {
-            if (seg.s - pad.s).abs() < 4.5 && (lat - pad.lateral).abs() < 2.8 {
-                if self.racers[idx].pad_boost_t <= 0.1 {
-                    self.racers[idx].pad_boost_t = 0.85;
-                    self.racers[idx].add_nitro(0.22);
-                    if is_player {
-                        self.sfx_queue.push_back(SfxEvent::MiniBoost);
-                    }
-                }
+        if self.racers[idx].pad_boost_t <= 0.1 && self.track.boost_pads.iter().any(|pad| {
+            (seg.s - pad.s).abs() < 4.5 && (lat - pad.lateral).abs() < 2.8
+        }) {
+            self.racers[idx].pad_boost_t = 0.85;
+            self.racers[idx].add_nitro(0.22);
+            if is_player {
+                self.boost_feedback(SfxEvent::PadBoost, 0.82);
             }
         }
 
@@ -1624,7 +1669,14 @@ impl RaceSession {
                 self.coin_taken.fill(false);
                 let lap = self.racers[idx].lap;
                 if lap >= 2 && lap <= self.total_laps {
-                    self.sfx_queue.push_back(SfxEvent::LapChime);
+                    let cue = if lap == self.total_laps
+                        && !matches!(eff_mode, RaceMode::CheckpointRush | RaceMode::DriftLab)
+                    {
+                        SfxEvent::FinalLap
+                    } else {
+                        SfxEvent::LapChime
+                    };
+                    self.sfx_queue.push_back(cue);
                 }
             }
         } else if reversed_over_line {
@@ -1634,35 +1686,42 @@ impl RaceSession {
         // Lap 0 (still behind the line) gives negative progress.
         self.racers[idx].total_progress = (self.racers[idx].lap as f32 - 1.0) * track_len + cur_s;
 
-        // 9. Spawn visual particles (sparks, drift smoke, nitro flames, Clunker white engine smoke!)
-        if !is_ghost && self.particles.len() < 110 {
-            let ppos = self.racers[idx].pos;
-            let back = v3(
-                -self.racers[idx].visual_yaw.sin(),
-                0.0,
-                -self.racers[idx].visual_yaw.cos(),
-            );
-            if self.racers[idx].drifting && self.tick % 3 == 0 {
-                let is_blue = (0.35..=0.53).contains(&self.racers[idx].slip_angle.abs());
-                self.particles.push(Particle {
-                    pos: ppos + back * 1.05 + v3(0.0, 0.22, 0.0),
-                    vel: back * 3.5
-                        + v3(
-                            (self.tick as f32 * 0.7).sin() * 1.5,
-                            1.4,
-                            (self.tick as f32 * 0.9).cos() * 1.5,
-                        ),
-                    life: 0.30,
-                    max_life: 0.30,
-                    size: if is_blue { 0.24 } else { 0.19 },
-                    kind: if is_blue {
-                        ParticleKind::Spark
-                    } else {
-                        ParticleKind::DriftSmoke
-                    },
-                });
+        // Leave room for the short contact and boost bursts while trails are active.
+        if !is_ghost && self.particles.len() < 96 {
+            let kart = &self.racers[idx];
+            let ppos = kart.pos;
+            let back = v3(-kart.visual_yaw.sin(), 0.0, -kart.visual_yaw.cos());
+            let right = back.cross(V3::UP);
+            let slip = kart.slip_angle.abs();
+            let interval = if is_player { 6 } else { 13 };
+            if slip > 0.12 && kart.speed > 14.0 && (self.tick as usize + idx) % interval == 0 {
+                let wheel_width = kart.vehicle_def.physics.track_width * 0.45;
+                let rear_axle = kart.vehicle_def.physics.wheelbase * 0.46;
+                let wake = kart.vel * 0.19 + back * 2.4;
+                let lateral = right * (kart.slip_angle * 4.8);
+                for side in [-1.0, 1.0] {
+                    self.particles.push(Particle {
+                        pos: ppos + back * rear_axle + right * (side * wheel_width) + v3(0.0, 0.12, 0.0),
+                        vel: wake + lateral + right * (side * 0.65) + v3(0.0, 0.55, 0.0),
+                        life: 0.54,
+                        max_life: 0.54,
+                        size: 0.31 + 0.26 * slip,
+                        kind: ParticleKind::DriftSmoke,
+                    });
+                }
+                if is_player && kart.drifting && (0.33..=0.55).contains(&slip) && self.tick % 12 == 0 {
+                    self.particles.push(Particle {
+                        pos: ppos + back * rear_axle - right * (kart.slip_angle.signum() * wheel_width)
+                            + v3(0.0, 0.10, 0.0),
+                        vel: wake - lateral + back * 3.5 + v3(0.0, 0.65, 0.0),
+                        life: 0.25,
+                        max_life: 0.25,
+                        size: 0.26,
+                        kind: ParticleKind::Spark,
+                    });
+                }
             }
-            if self.racers[idx].nitro_active_t > 0.0 && self.tick % 2 == 0 {
+            if self.racers[idx].nitro_active_t > 0.0 && self.tick % 5 == 0 {
                 self.particles.push(Particle {
                     pos: ppos + back * 1.25 + v3(0.0, 0.35, 0.0),
                     vel: back * 8.0 + v3(0.0, 0.5, 0.0),
@@ -2155,11 +2214,17 @@ mod tests {
                 race.step(input, &reg);
             }
             race.step(gas, &reg);
-            race.player().mini_boost_t
+            (
+                race.player().mini_boost_t,
+                race.sfx_queue.contains(&SfxEvent::LaunchBoost),
+                race.particles.iter().any(|p| p.kind == ParticleKind::BoostFlash),
+            )
         };
-        assert_eq!(run(3.0), 0.0, "holding gas from the start of the countdown skips the launch bonus");
-        assert!(run(0.10) > 0.7, "a press just before green lands a boost");
-        assert!(run(0.0) > 0.7, "a press on green lands a boost");
+        assert_eq!(run(3.0), (0.0, false, false), "holding gas skips the launch bonus and its cues");
+        for press_at in [0.10, 0.0] {
+            let (boost, sound, flash) = run(press_at);
+            assert!(boost > 0.7 && sound && flash, "a timed launch drives gameplay, audio and FX together");
+        }
     }
 
     #[test]
@@ -2179,6 +2244,7 @@ mod tests {
         assert!((27.5..32.0).contains(&race.racers[0].speed));
         assert!(race.racers[1].speed > 20.0);
         assert!(race.particles.iter().any(|p| p.kind == ParticleKind::ContactSpark));
+        assert!(race.particles.iter().any(|p| p.kind == ParticleKind::ImpactFlash));
         race.racers[1].pos = race.racers[0].pos + v3(0.0, 0.0, 1.2);
         race.resolve_kart_contacts();
         let contacts = race.sfx_queue.iter().filter(|&&event| event == SfxEvent::KartContact).count();

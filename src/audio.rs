@@ -15,6 +15,9 @@ use raylib_sys::{self as ffi, Music, Sound, Wave};
 use std::f32::consts::TAU;
 
 const RATE: u32 = 22_050;
+const SCORE_PEAK: f32 = 0.90;
+const RACE_SCORE_LEVEL: f32 = 0.62;
+const SLIDE_LEVEL: f32 = 0.22;
 
 /// Menu sounds.
 #[derive(Clone, Copy, Debug)]
@@ -31,7 +34,9 @@ pub enum Ui {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
     Menu,
+    Grid,
     Race,
+    Result,
 }
 
 /// What the race sounds like this frame.
@@ -49,6 +54,7 @@ pub struct EngineMix {
     pub wall_scrape: bool,
     /// Nearest rival: (closeness 0..1, its speed fraction).
     pub rival: Option<(f32, f32)>,
+    pub final_lap: bool,
 }
 
 /// A looping music stream over an in-memory WAV.
@@ -86,6 +92,8 @@ impl Loop {
         self.pitch += (pitch - self.pitch) * (1.0 - (-16.0 * dt).exp());
         unsafe {
             if self.vol > 0.003 {
+                ffi::SetMusicVolume(self.music, self.vol);
+                ffi::SetMusicPitch(self.music, self.pitch.clamp(0.25, 3.0));
                 if !self.playing {
                     if self.started {
                         ffi::ResumeMusicStream(self.music);
@@ -95,14 +103,22 @@ impl Loop {
                     }
                     self.playing = true;
                 }
-                ffi::SetMusicVolume(self.music, self.vol);
-                ffi::SetMusicPitch(self.music, self.pitch.clamp(0.25, 3.0));
                 ffi::UpdateMusicStream(self.music);
             } else if self.playing {
                 ffi::PauseMusicStream(self.music);
                 self.playing = false;
             }
         }
+    }
+
+    fn rewind(&mut self) {
+        if self.started {
+            unsafe { ffi::StopMusicStream(self.music) };
+        }
+        self.started = false;
+        self.playing = false;
+        self.vol = 0.0;
+        self.pitch = 1.0;
     }
 }
 
@@ -116,6 +132,8 @@ pub struct AudioBank {
     enabled: bool,
     beep: Sound,
     go: Sound,
+    launch: Sound,
+    pad: Sound,
     mini: Sound,
     double_b: Sound,
     nitro: Sound,
@@ -129,6 +147,7 @@ pub struct AudioBank {
     cough: Sound,
     pit: Sound,
     lap: Sound,
+    last_lap: Sound,
     finish: Sound,
     click: Sound,
     ui_move: Sound,
@@ -143,8 +162,19 @@ pub struct AudioBank {
     lobby: Option<Loop>,
     race: Option<Loop>,
     #[cfg(not(target_os = "emscripten"))]
-    pending_songs: Option<std::thread::JoinHandle<[Vec<u8>; 2]>>,
+    pending_songs: Option<std::sync::mpsc::Receiver<(Score, Vec<u8>)>>,
     music_on: bool,
+    music_volume: f32,
+    music_duck: f32,
+    scene: Scene,
+    gear: u8,
+    shift_t: f32,
+}
+
+#[derive(Clone, Copy)]
+enum Score {
+    Lobby,
+    Race,
 }
 
 fn load_sound(mut pcm: Vec<i16>) -> Sound {
@@ -173,11 +203,12 @@ fn synth_sound(dur_s: f32, f: impl Fn(f32, f32) -> f32) -> Sound {
     load_sound(pcm)
 }
 
-fn render_songs() -> [Vec<u8>; 2] {
-    [
-        wav_bytes(&to_pcm(&lobby_song(), 0.82), RATE),
-        wav_bytes(&to_pcm(&race_song(), 0.82), RATE),
-    ]
+fn render_score(score: Score) -> Vec<u8> {
+    let pcm = match score {
+        Score::Lobby => lobby_song(),
+        Score::Race => race_song(),
+    };
+    wav_bytes(&to_pcm(&pcm, SCORE_PEAK), RATE)
 }
 
 impl AudioBank {
@@ -187,6 +218,8 @@ impl AudioBank {
                 enabled: false,
                 beep: Sound::default(),
                 go: Sound::default(),
+                launch: Sound::default(),
+                pad: Sound::default(),
                 mini: Sound::default(),
                 double_b: Sound::default(),
                 nitro: Sound::default(),
@@ -200,6 +233,7 @@ impl AudioBank {
                 cough: Sound::default(),
                 pit: Sound::default(),
                 lap: Sound::default(),
+                last_lap: Sound::default(),
                 finish: Sound::default(),
                 click: Sound::default(),
                 ui_move: Sound::default(),
@@ -216,22 +250,48 @@ impl AudioBank {
                 #[cfg(not(target_os = "emscripten"))]
                 pending_songs: None,
                 music_on: true,
+                music_volume: 1.0,
+                music_duck: 0.0,
+                scene: Scene::Menu,
+                gear: 0,
+                shift_t: 0.0,
             };
         }
         #[cfg(not(target_os = "emscripten"))]
-        let pending_songs = std::thread::Builder::new()
-            .name("citycart-music".into())
-            .spawn(render_songs)
-            .ok();
+        let (pending_songs, lobby, race) = {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            match std::thread::Builder::new()
+                .name("citycart-music".into())
+                .spawn(move || {
+                    for score in [Score::Lobby, Score::Race] {
+                        if sender.send((score, render_score(score))).is_err() {
+                            break;
+                        }
+                    }
+                }) {
+                Ok(_) => (Some(receiver), None, None),
+                Err(err) => {
+                    eprintln!("CityCart: could not start music worker ({err}); loading scores at startup");
+                    (
+                        None,
+                        Loop::load(render_score(Score::Lobby)),
+                        Loop::load(render_score(Score::Race)),
+                    )
+                }
+            }
+        };
         #[cfg(target_os = "emscripten")]
-        let [lobby_wav, race_wav] = render_songs();
+        let (lobby, race) = (
+            Loop::load(render_score(Score::Lobby)),
+            Loop::load(render_score(Score::Race)),
+        );
         let engine_wav = wav_bytes(&to_pcm(&engine_loop(), 0.9), RATE);
         Self {
             enabled: true,
-            beep: synth_sound(0.14, |t, u| (TAU * 520.0 * t).sin() * (1.0 - u) * 0.45),
-            go: synth_sound(0.28, |t, u| {
-                ((TAU * 880.0 * t).sin() + 0.5 * (TAU * 1320.0 * t).sin()) * (1.0 - u) * 0.4
-            }),
+            beep: load_sound(ScoreCue::Count.pcm()),
+            go: load_sound(ScoreCue::Go.pcm()),
+            launch: load_sound(RaceCue::Launch.pcm()),
+            pad: load_sound(RaceCue::Pad.pcm()),
             mini: load_sound(RaceCue::Mini.pcm()),
             double_b: load_sound(RaceCue::Double.pcm()),
             nitro: load_sound(RaceCue::Nitro.pcm()),
@@ -262,22 +322,9 @@ impl AudioBank {
                 };
                 (TAU * f * t).sin() * (1.0 - u * 0.6) * 0.45
             }),
-            lap: synth_sound(0.30, |t, u| {
-                let f = if u < 0.5 { 784.0 } else { 1046.5 };
-                (TAU * f * t).sin() * (1.0 - u * 0.7) * 0.45
-            }),
-            finish: synth_sound(0.55, |t, u| {
-                let f = if u < 0.25 {
-                    523.2
-                } else if u < 0.5 {
-                    659.2
-                } else if u < 0.75 {
-                    784.0
-                } else {
-                    1046.5
-                };
-                ((TAU * f * t).sin() + 0.35 * (TAU * f * 1.5 * t).sin()) * (1.0 - u * 0.55) * 0.40
-            }),
+            lap: load_sound(ScoreCue::Lap.pcm()),
+            last_lap: load_sound(ScoreCue::FinalLap.pcm()),
+            finish: load_sound(ScoreCue::Finish.pcm()),
             click: synth_sound(0.06, |t, u| (TAU * 720.0 * t).sin() * (1.0 - u) * 0.32),
             ui_move: synth_sound(0.045, |t, u| (TAU * 1180.0 * t).sin() * (1.0 - u).powi(2) * 0.30),
             ui_ok: synth_sound(0.16, |t, u| {
@@ -301,22 +348,25 @@ impl AudioBank {
             rival: Loop::load(engine_wav.clone()),
             engine: Loop::load(engine_wav),
             squeal: Loop::load(wav_bytes(&to_pcm(&squeal_loop(), 0.8), RATE)),
-            #[cfg(not(target_os = "emscripten"))]
-            lobby: None,
-            #[cfg(not(target_os = "emscripten"))]
-            race: None,
-            #[cfg(target_os = "emscripten")]
-            lobby: Loop::load(lobby_wav),
-            #[cfg(target_os = "emscripten")]
-            race: Loop::load(race_wav),
+            lobby,
+            race,
             #[cfg(not(target_os = "emscripten"))]
             pending_songs,
             music_on: true,
+            music_volume: 1.0,
+            music_duck: 0.0,
+            scene: Scene::Menu,
+            gear: 0,
+            shift_t: 0.0,
         }
     }
 
     pub fn set_music_on(&mut self, on: bool) {
         self.music_on = on;
+    }
+
+    pub fn set_music_volume(&mut self, gain: f32) {
+        self.music_volume = gain.clamp(0.0, 1.0);
     }
 
     pub fn play_click(&self) {
@@ -340,28 +390,32 @@ impl AudioBank {
         unsafe { ffi::PlaySound(s) };
     }
 
-    pub fn play(&self, ev: SfxEvent) {
+    pub fn play(&mut self, ev: SfxEvent) {
         if !self.enabled {
             return;
         }
-        let s = match ev {
-            SfxEvent::CountdownBeep => self.beep,
-            SfxEvent::CountdownGo => self.go,
-            SfxEvent::MiniBoost => self.mini,
-            SfxEvent::DoubleBoost => self.double_b,
-            SfxEvent::NitroFire => self.nitro,
-            SfxEvent::DriftBite => self.drift_bite,
-            SfxEvent::DriftCut => self.drift_cut,
-            SfxEvent::CoinPickup => self.coin,
-            SfxEvent::GatePass => self.gate,
-            SfxEvent::WallScrape => self.scrape,
-            SfxEvent::WallImpact => self.impact,
-            SfxEvent::KartContact => self.kart_contact,
-            SfxEvent::ClunkerCough => self.cough,
-            SfxEvent::PitComplete => self.pit,
-            SfxEvent::LapChime => self.lap,
-            SfxEvent::FinishFanfare => self.finish,
+        let (s, duck): (Sound, f32) = match ev {
+            SfxEvent::CountdownBeep => (self.beep, 0.15),
+            SfxEvent::CountdownGo => (self.go, 0.0),
+            SfxEvent::LaunchBoost => (self.launch, 0.12),
+            SfxEvent::PadBoost => (self.pad, 0.09),
+            SfxEvent::MiniBoost => (self.mini, 0.08),
+            SfxEvent::DoubleBoost => (self.double_b, 0.12),
+            SfxEvent::NitroFire => (self.nitro, 0.16),
+            SfxEvent::DriftBite => (self.drift_bite, 0.0),
+            SfxEvent::DriftCut => (self.drift_cut, 0.07),
+            SfxEvent::CoinPickup => (self.coin, 0.0),
+            SfxEvent::GatePass => (self.gate, 0.0),
+            SfxEvent::WallScrape => (self.scrape, 0.0),
+            SfxEvent::WallImpact => (self.impact, 0.13),
+            SfxEvent::KartContact => (self.kart_contact, 0.0),
+            SfxEvent::ClunkerCough => (self.cough, 0.0),
+            SfxEvent::PitComplete => (self.pit, 0.07),
+            SfxEvent::LapChime => (self.lap, 0.10),
+            SfxEvent::FinalLap => (self.last_lap, 0.34),
+            SfxEvent::FinishFanfare => (self.finish, 0.52),
         };
+        self.music_duck = self.music_duck.max(duck);
         unsafe { ffi::PlaySound(s) };
     }
 
@@ -372,45 +426,78 @@ impl AudioBank {
             return;
         }
         #[cfg(not(target_os = "emscripten"))]
-        if self.pending_songs.as_ref().is_some_and(|h| h.is_finished()) {
-            if let Some(Ok([lobby, race])) = self.pending_songs.take().map(|h| h.join()) {
-                self.lobby = Loop::load(lobby);
-                self.race = Loop::load(race);
+        if let Some(pending) = &self.pending_songs {
+            loop {
+                match pending.try_recv() {
+                    Ok((score, wav)) => match score {
+                        Score::Lobby => self.lobby = Loop::load(wav),
+                        Score::Race => self.race = Loop::load(wav),
+                    },
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.pending_songs = None;
+                        break;
+                    }
+                }
             }
         }
+        if scene == Scene::Race && matches!(self.scene, Scene::Menu | Scene::Grid | Scene::Result) {
+            if let Some(race) = &mut self.race {
+                race.rewind();
+            }
+        }
+        self.scene = scene;
         let live = mix.on && !quiet;
         let s = mix.speed.clamp(0.0, 1.6);
         let gas = if mix.throttle { 1.0 } else { 0.0 };
         let boost = mix.boost.clamp(0.0, 1.0);
         let slide = mix.squeal.clamp(0.0, 1.0);
-        let m = if self.music_on { 1.0 } else { 0.0 };
-        let (lobby_v, race_v) = match scene {
-            Scene::Menu => (0.42 * m, 0.0),
-            Scene::Race => (0.0, (if quiet { 0.10 } else { 0.32 - 0.09 * slide.max(boost) }) * m),
+        self.music_duck *= (-3.6 * dt).exp();
+        let master = if self.music_on { self.music_volume } else { 0.0 };
+        let m = master * (1.0 - self.music_duck);
+        let (lobby_v, race_v, race_pitch) = match scene {
+            Scene::Menu => (0.58 * m, 0.0, 1.0),
+            Scene::Grid => (0.24 * m, 0.0, 1.0),
+            Scene::Race if quiet => (0.0, 0.18 * m, 1.0),
+            Scene::Race => (0.0, RACE_SCORE_LEVEL * m, if mix.final_lap { 1.06 } else { 1.0 }),
+            Scene::Result => (0.42 * m, 0.0, 1.0),
         };
         if let Some(l) = &mut self.lobby {
-            l.drive(lobby_v, 0.9, 1.0, dt);
+            l.drive(lobby_v, 1.8, 1.0, dt);
         }
         if let Some(l) = &mut self.race {
-            l.drive(race_v, 0.9, 1.0, dt);
+            l.drive(race_v, 5.0, race_pitch, dt);
         }
 
+        let gear = engine_gear(s, self.gear);
+        if gear != self.gear && live && mix.throttle {
+            self.shift_t = 0.105;
+        } else {
+            self.shift_t = (self.shift_t - dt).max(0.0);
+        }
+        self.gear = gear;
+        let shift = self.shift_t / 0.105;
+        let turn_volume = if master > 0.01 { 1.0 } else { 1.15 };
         let engine_v = if live {
-            0.10 + 0.08 * s.min(1.0) + 0.12 * gas + 0.035 * boost
+            (0.075 + 0.049 * s.min(1.0) + 0.083 * gas + 0.042 * boost) * (1.0 - 0.28 * shift) * turn_volume
         } else {
             0.0
         };
-        let engine_pitch = 0.55 + 0.86 * s + 0.17 * gas + 0.10 * slide + 0.17 * boost;
+        let engine_pitch = 0.54 + 0.98 * s - 0.14 * gear as f32 + 0.16 * gas + 0.08 * slide + 0.19 * boost;
         if let Some(l) = &mut self.engine {
             l.drive(engine_v, 3.0, engine_pitch, dt);
         }
         let scrape = if mix.wall_scrape { 0.055 * s.min(1.0) } else { 0.0 };
-        let squeal_v = if live { (0.31 * slide).max(scrape) } else { 0.0 };
+        let squeal_v = if live {
+            (SLIDE_LEVEL * slide).max(scrape) * turn_volume
+        } else {
+            0.0
+        };
         if let Some(l) = &mut self.squeal {
             l.drive(squeal_v, 6.0, 0.76 + 0.28 * s + 0.13 * slide, dt);
         }
         let (rival_v, rival_p) = match mix.rival {
-            Some((near, rs)) if live => (0.15 * near.clamp(0.0, 1.0).powi(2), 0.69 + 0.83 * rs.clamp(0.0, 1.6)),
+            Some((near, rs)) if live => (0.10 * near.clamp(0.0, 1.0).powi(2), 0.69 + 0.83 * rs.clamp(0.0, 1.6)),
             _ => (0.0, 1.0),
         };
         if let Some(l) = &mut self.rival {
@@ -428,6 +515,8 @@ impl Drop for AudioBank {
             for s in [
                 self.beep,
                 self.go,
+                self.launch,
+                self.pad,
                 self.mini,
                 self.double_b,
                 self.nitro,
@@ -441,6 +530,7 @@ impl Drop for AudioBank {
                 self.cough,
                 self.pit,
                 self.lap,
+                self.last_lap,
                 self.finish,
                 self.click,
                 self.ui_move,
@@ -454,6 +544,18 @@ impl Drop for AudioBank {
             }
         }
     }
+}
+
+fn engine_gear(speed: f32, gear: u8) -> u8 {
+    const UPSHIFTS: [f32; 4] = [0.28, 0.51, 0.75, 0.98];
+    let mut gear = usize::from(gear);
+    while gear < UPSHIFTS.len() && speed >= UPSHIFTS[gear] {
+        gear += 1;
+    }
+    while gear > 0 && speed < UPSHIFTS[gear - 1] - 0.065 {
+        gear -= 1;
+    }
+    gear as u8
 }
 
 // ---------------------------------------------------------------------------
@@ -551,6 +653,8 @@ fn bandpass_periodic(x: &[f32], f0: f32, q: f32) -> Vec<f32> {
 
 #[derive(Clone, Copy, Debug)]
 enum RaceCue {
+    Launch,
+    Pad,
     Mini,
     Double,
     Nitro,
@@ -578,6 +682,8 @@ fn boost_pulse(t: f32, air: f32, grit: f32, pitch: f32) -> f32 {
 impl RaceCue {
     fn pcm(self) -> Vec<i16> {
         let (duration, gain) = match self {
+            Self::Launch => (0.38, 0.47),
+            Self::Pad => (0.29, 0.38),
             Self::Mini => (0.23, 0.42),
             Self::Double => (0.36, 0.47),
             Self::Nitro => (0.57, 0.53),
@@ -598,6 +704,16 @@ impl RaceCue {
                 let scratch = grit[i];
                 let hiss = air[i];
                 let sample = match self {
+                    Self::Launch => {
+                        let rev = glide(t, 116.0, 306.0, 0.25) * (-t * 5.0).exp();
+                        let second = glide(t, 236.0, 606.0, 0.25) * (-t * 8.0).exp();
+                        0.55 * boost_pulse(t, hiss, scratch, 0.74) + 0.31 * rev + 0.15 * second
+                    }
+                    Self::Pad => {
+                        let field = glide(t, 640.0, 1280.0, 0.15) * (-t * 7.5).exp();
+                        let motor = glide(t, 106.0, 220.0, 0.09) * (-t * 13.0).exp();
+                        0.23 * field + 0.39 * motor + (0.65 * hiss + 0.45 * scratch) * (-t * 11.0).exp()
+                    }
                     Self::Mini => boost_pulse(t, hiss, scratch, 1.0),
                     Self::Double => {
                         let first = boost_pulse(t, hiss, scratch, 0.91) * 0.58;
@@ -684,14 +800,17 @@ pub fn squeal_loop() -> Vec<f32> {
 }
 
 #[derive(Clone, Copy)]
-enum Osc {
-    Square(f32),
-    Tri,
-    Saw,
+enum Voice {
+    Bass,
+    Keys,
     Pluck,
+    Lead,
+    Brass,
 }
 
-/// A loop of `beats` beats; notes that ring past the end wrap to the start.
+type PhraseNote = (usize, f32, f32, f32);
+
+/// Each note and drum tail wraps into the next iteration of the loop.
 struct Song {
     buf: Vec<f32>,
     beat_s: f32,
@@ -699,254 +818,463 @@ struct Song {
 }
 
 impl Song {
-    fn new(bpm: f32, beats: usize, seed: u32) -> Song {
+    fn new(bpm: f32, beats: usize, seed: u32) -> Self {
         let beat_s = 60.0 / bpm;
-        let n = (beat_s * beats as f32 * RATE as f32).round() as usize;
-        Song {
-            buf: vec![0.0; n],
+        let samples = (beat_s * beats as f32 * RATE as f32).round() as usize;
+        Self {
+            buf: vec![0.0; samples],
             beat_s,
             rng: Rng(seed),
         }
     }
 
-    fn put(&mut self, start: usize, k: usize, v: f32) {
-        let n = self.buf.len();
-        self.buf[(start + k) % n] += v;
+    fn put(&mut self, start: usize, offset: usize, sample: f32) {
+        let index = (start + offset) % self.buf.len();
+        self.buf[index] += sample;
     }
 
     fn start(&self, beat: f32) -> usize {
         (beat * self.beat_s * RATE as f32).round() as usize
     }
 
-    fn note(&mut self, beat: f32, len: f32, midi: f32, amp: f32, osc: Osc) {
+    fn note(&mut self, beat: f32, length: f32, midi: f32, gain: f32, voice: Voice) {
         let hz = 440.0 * 2f32.powf((midi - 69.0) / 12.0);
-        let dur = len * self.beat_s * 0.92;
-        let rel = 0.05;
+        let (attack, release) = match voice {
+            Voice::Bass => (0.009, 0.045),
+            Voice::Keys => (0.015, 0.115),
+            Voice::Pluck => (0.003, 0.065),
+            Voice::Lead => (0.009, 0.082),
+            Voice::Brass => (0.022, 0.078),
+        };
+        let duration = length * self.beat_s * 0.94;
         let start = self.start(beat);
-        let total = ((dur + rel) * RATE as f32) as usize;
-        let sus = |t: f32| 0.7 + 0.3 * (-t * 12.0).exp();
-        let end = sus(dur);
-        for k in 0..total {
-            let t = k as f32 / RATE as f32;
-            let env = if t < 0.004 {
-                t / 0.004
-            } else if t < dur {
-                sus(t)
-            } else {
-                end * (1.0 - (t - dur) / rel).max(0.0)
-            };
-            let ph = (t * hz).fract();
-            let v = match osc {
-                Osc::Square(d) => {
-                    if ph < d {
-                        1.0
-                    } else {
-                        -1.0
-                    }
+        for i in 0..((duration + release) * RATE as f32) as usize {
+            let t = i as f32 / RATE as f32;
+            let gate = (t / attack).min(1.0) * (1.0 - (t - duration).max(0.0) / release).max(0.0);
+            let phase = TAU * hz * t;
+            let wave = match voice {
+                Voice::Bass => {
+                    let punch = (-t * 7.0).exp();
+                    // Octave and fifth partials retain the bass line on small speakers.
+                    0.50 * phase.sin()
+                        + (0.32 + 0.11 * punch) * (phase * 2.0).sin()
+                        + 0.13 * (phase * 3.0 + 0.30).sin()
+                        + 0.10 * punch * (phase * 5.0 + 0.2).sin()
                 }
-                Osc::Tri => 1.0 - 4.0 * (ph - 0.5).abs(),
-                Osc::Saw => 2.0 * ph - 1.0,
-                Osc::Pluck => {
-                    let phase = TAU * ph;
-                    let shimmer = ((2.0 * phase).sin() * 0.28 + (3.0 * phase + 0.34).sin() * 0.18) * (-t * 11.0).exp();
-                    (0.67 * phase.sin() + shimmer) * (0.45 + 0.55 * (-t * 5.0).exp())
+                Voice::Keys => {
+                    let bell = 0.7 * (-t * 12.0).exp();
+                    (0.68 * (phase + bell * (phase * 2.0).sin()).sin()
+                        + 0.23 * (phase * 1.004 + 0.15).sin()
+                        + 0.07 * (phase * 3.0).sin())
+                        * (0.28 + 0.72 * (-t * 4.5).exp())
+                }
+                Voice::Pluck => {
+                    let brightness = (-t * 21.0).exp();
+                    (0.66 * phase.sin()
+                        + (0.13 + brightness * 0.24) * (phase * 2.0).sin()
+                        + 0.14 * brightness * (phase * 4.0 + 0.5).sin())
+                        * (0.27 + 0.73 * (-t * 9.0).exp())
+                }
+                Voice::Lead => {
+                    let bend = -1.15 * (-t * 44.0).exp();
+                    let p = phase + bend + (TAU * 5.2 * t).sin() * 0.095 * (t * 4.0).min(1.0);
+                    (0.57 * (p + 0.25 * (p * 2.0).sin()).sin()
+                        + 0.18 * (p * 1.006 + 0.4).sin()
+                        + 0.12 * (p * 3.0).sin())
+                        * (0.72 + 0.28 * (-t * 9.0).exp())
+                }
+                Voice::Brass => {
+                    (0.57 * phase.sin()
+                        + 0.25 * (phase * 2.0 + 0.15).sin()
+                        + 0.12 * (phase * 3.0).sin()
+                        + 0.05 * (phase * 4.0 + 0.3).sin())
+                        * (0.55 + 0.45 * (-t * 7.0).exp())
                 }
             };
-            self.put(start, k, v * env * amp);
+            self.put(start, i, wave * gate * gain);
         }
     }
 
-    fn kick(&mut self, beat: f32, amp: f32) {
-        let start = self.start(beat);
-        let mut ph = 0.0f32;
-        for k in 0..(0.28 * RATE as f32) as usize {
-            let t = k as f32 / RATE as f32;
-            ph += (48.0 + 110.0 * (-t * 32.0).exp()) / RATE as f32;
-            self.put(start, k, (TAU * ph).sin() * (-t * 13.0).exp() * amp);
+    fn chord(&mut self, beat: f32, length: f32, notes: &[f32], gain: f32, voice: Voice) {
+        for (i, &midi) in notes.iter().enumerate() {
+            self.note(beat + i as f32 * 0.014, length, midi, gain, voice);
         }
     }
 
-    fn snare(&mut self, beat: f32, amp: f32) {
-        let start = self.start(beat);
-        for k in 0..(0.2 * RATE as f32) as usize {
-            let t = k as f32 / RATE as f32;
-            let v = self.rng.next() * (-t * 20.0).exp() * 0.8 + (TAU * 185.0 * t).sin() * (-t * 28.0).exp() * 0.5;
-            self.put(start, k, v * amp);
+    fn phrase(&mut self, bar: usize, notes: &[PhraseNote], gain: f32, voice: Voice, echo: bool) {
+        for &(offset, beat, midi, length) in notes {
+            let start = (bar + offset) as f32 * 4.0 + beat;
+            self.note(start, length, midi, gain, voice);
+            if echo {
+                self.note(start + 0.75, length.min(0.48), midi, gain * 0.18, Voice::Pluck);
+            }
         }
     }
 
-    fn hat(&mut self, beat: f32, amp: f32) {
+    fn kick(&mut self, beat: f32, gain: f32) {
         let start = self.start(beat);
-        let mut lp = 0.0f32;
-        for k in 0..(0.05 * RATE as f32) as usize {
-            let t = k as f32 / RATE as f32;
+        let mut phase = 0.0;
+        for i in 0..(0.24 * RATE as f32) as usize {
+            let t = i as f32 / RATE as f32;
+            phase += TAU * (52.0 + 102.0 * (-t * 35.0).exp()) / RATE as f32;
+            let thump = (phase.sin() + 0.24 * (phase * 2.0).sin() + 0.10 * (phase * 3.0).sin()) * (-t * 15.0).exp();
+            let click = self.rng.next() * (-t * 285.0).exp() * 0.13;
+            self.put(start, i, (thump + click) * (t * 620.0).min(1.0) * gain);
+        }
+    }
+
+    fn snare(&mut self, beat: f32, gain: f32) {
+        let start = self.start(beat);
+        let mut low = 0.0;
+        for i in 0..(0.19 * RATE as f32) as usize {
+            let t = i as f32 / RATE as f32;
+            let noise = self.rng.next();
+            low += 0.31 * (noise - low);
+            let clap = |delay| {
+                let time: f32 = t - delay;
+                (time * 850.0).clamp(0.0, 1.0) * (-time.max(0.0) * 68.0).exp()
+            };
+            let rattle = 0.41 * clap(0.0) + 0.27 * clap(0.011) + 0.24 * clap(0.024);
+            let body = glide(t, 236.0, 177.0, 0.052) * (-t * 33.0).exp();
+            let sample =
+                (0.42 * body + low * (-t * 31.0).exp() * 0.25 + (noise - low) * rattle * 0.72) * (t * 460.0).min(1.0);
+            self.put(start, i, sample * gain);
+        }
+    }
+
+    fn hat(&mut self, beat: f32, gain: f32, open: bool) {
+        let start = self.start(beat);
+        let decay = if open { 21.0 } else { 64.0 };
+        let mut previous = 0.0;
+        let mut low = 0.0;
+        for i in 0..(4.5 / decay * RATE as f32) as usize {
+            let t = i as f32 / RATE as f32;
             let x = self.rng.next();
-            lp += 0.35 * (x - lp);
-            self.put(start, k, (x - lp) * (-t * 70.0).exp() * amp);
+            let high = x - previous;
+            previous = x;
+            low += 0.61 * (high - low);
+            let metal = (TAU * 4560.0 * t).sin() * (TAU * 2730.0 * t).sin();
+            let sample = (0.7 * low + 0.16 * metal) * (-t * decay).exp() * (t * 560.0).min(1.0);
+            self.put(start, i, sample * gain);
         }
     }
 
     fn finish(self) -> Vec<f32> {
-        lowpass_periodic(&self.buf, 6500.0)
+        let low = lowpass_periodic(&self.buf, 31.0);
+        let mut signal = lowpass_periodic(&self.buf, 6300.0);
+        for (sample, dc) in signal.iter_mut().zip(low) {
+            let clean = *sample - dc;
+            // Trim drum peaks before normalization to preserve the tune underneath.
+            *sample = clean / (1.0 + 0.42 * clean.abs());
+        }
+        signal
     }
 }
 
-/// Lobby: 8 bars of sunny C major at 116 BPM (≈16.6 s).
+#[derive(Clone, Copy)]
+enum ScoreCue {
+    Count,
+    Go,
+    Lap,
+    FinalLap,
+    Finish,
+}
+
+impl ScoreCue {
+    fn pcm(self) -> Vec<i16> {
+        let (bpm, beats, gain) = match self {
+            Self::Count => (300.0, 1, 0.39),
+            Self::Go => (148.0, 1, 0.48),
+            Self::Lap => (148.0, 1, 0.35),
+            Self::FinalLap => (148.0, 2, 0.55),
+            Self::Finish => (148.0, 4, 0.59),
+        };
+        let mut s = Song::new(bpm, beats, 0x42C9_F761);
+        match self {
+            Self::Count => s.note(0.0, 0.38, 73.0, 0.72, Voice::Pluck),
+            Self::Go => {
+                s.chord(0.0, 0.64, &[66.0, 73.0, 81.0], 0.36, Voice::Brass);
+                s.note(0.35, 0.32, 85.0, 0.42, Voice::Pluck);
+            }
+            Self::Lap => {
+                s.note(0.0, 0.32, 81.0, 0.44, Voice::Pluck);
+                s.note(0.30, 0.42, 85.0, 0.57, Voice::Keys);
+            }
+            Self::FinalLap => {
+                s.kick(0.0, 0.56);
+                s.chord(0.0, 0.33, &[66.0, 73.0, 76.0], 0.38, Voice::Brass);
+                s.chord(0.37, 0.36, &[69.0, 76.0, 81.0], 0.38, Voice::Brass);
+                s.chord(0.76, 0.86, &[73.0, 78.0, 85.0], 0.41, Voice::Lead);
+            }
+            Self::Finish => {
+                s.kick(0.0, 0.50);
+                s.note(0.0, 0.62, 78.0, 0.46, Voice::Brass);
+                s.note(0.48, 0.50, 81.0, 0.48, Voice::Brass);
+                s.note(0.87, 0.65, 85.0, 0.51, Voice::Lead);
+                s.chord(1.41, 1.72, &[54.0, 66.0, 73.0, 81.0, 90.0], 0.40, Voice::Brass);
+                s.snare(1.41, 0.37);
+            }
+        }
+        let mut samples = s.finish();
+        let last = samples.len() - 1;
+        let edge = (0.006 * RATE as f32).round() as usize;
+        for i in 0..edge {
+            let fade = i as f32 / edge as f32;
+            samples[i] *= fade;
+            samples[last - i] *= fade;
+        }
+        to_pcm(&samples, gain)
+    }
+}
+
+const LOBBY_BPM: f32 = 108.0;
+const LOBBY_BARS: usize = 24;
+
+// A swung electric-key arrangement: a warm turnaround and a pentatonic
+// answer trade places under the same theme used by the race score.
 pub fn lobby_song() -> Vec<f32> {
-    const BASS: [f32; 8] = [36.0, 43.0, 45.0, 41.0, 36.0, 43.0, 41.0, 43.0];
-    const CHORDS: [[f32; 3]; 8] = [
-        [60.0, 64.0, 67.0],
-        [59.0, 62.0, 67.0],
-        [57.0, 60.0, 64.0],
-        [57.0, 60.0, 65.0],
-        [60.0, 64.0, 67.0],
-        [59.0, 62.0, 67.0],
-        [57.0, 60.0, 65.0],
-        [59.0, 62.0, 67.0],
+    const ROOTS: [f32; 8] = [50.0, 47.0, 40.0, 45.0, 43.0, 42.0, 40.0, 45.0];
+    const CHORDS: [[f32; 4]; 8] = [
+        [54.0, 57.0, 61.0, 64.0],
+        [54.0, 57.0, 61.0, 62.0],
+        [55.0, 59.0, 62.0, 66.0],
+        [55.0, 59.0, 61.0, 66.0],
+        [55.0, 59.0, 62.0, 69.0],
+        [54.0, 57.0, 61.0, 64.0],
+        [55.0, 59.0, 62.0, 66.0],
+        [57.0, 61.0, 64.0, 67.0],
     ];
-    // (bar, beat in bar, midi, length in beats)
-    const MELODY: &[(f32, f32, f32, f32)] = &[
-        (0.0, 0.0, 76.0, 1.0),
-        (0.0, 1.0, 79.0, 1.0),
-        (0.0, 2.0, 84.0, 1.5),
-        (0.0, 3.5, 79.0, 0.5),
-        (1.0, 0.0, 79.0, 1.0),
-        (1.0, 1.0, 74.0, 1.0),
-        (1.0, 2.0, 71.0, 1.0),
-        (1.0, 3.0, 74.0, 1.0),
-        (2.0, 0.0, 72.0, 1.5),
-        (2.0, 1.5, 76.0, 0.5),
-        (2.0, 2.0, 81.0, 1.0),
-        (2.0, 3.0, 79.0, 1.0),
-        (3.0, 0.0, 77.0, 1.0),
-        (3.0, 1.0, 76.0, 1.0),
-        (3.0, 2.0, 72.0, 2.0),
-        (4.0, 0.0, 76.0, 0.5),
-        (4.0, 0.5, 79.0, 0.5),
-        (4.0, 1.0, 84.0, 1.0),
-        (4.0, 2.0, 83.0, 0.5),
-        (4.0, 2.5, 84.0, 0.5),
-        (4.0, 3.0, 86.0, 1.0),
-        (5.0, 0.0, 83.0, 1.5),
-        (5.0, 1.5, 79.0, 0.5),
-        (5.0, 2.0, 74.0, 2.0),
-        (6.0, 0.0, 77.0, 1.0),
-        (6.0, 1.0, 81.0, 1.0),
-        (6.0, 2.0, 84.0, 1.0),
-        (6.0, 3.0, 81.0, 1.0),
-        (7.0, 0.0, 79.0, 2.0),
-        (7.0, 2.0, 74.0, 1.0),
-        (7.0, 3.0, 71.0, 1.0),
+    const THEME: &[PhraseNote] = &[
+        (0, 0.0, 78.0, 0.43),
+        (0, 0.82, 81.0, 0.39),
+        (0, 1.50, 85.0, 0.84),
+        (0, 2.75, 83.0, 0.44),
+        (0, 3.40, 81.0, 0.45),
+        (1, 0.12, 78.0, 0.70),
+        (1, 1.10, 76.0, 0.41),
+        (1, 1.75, 73.0, 0.39),
+        (1, 2.48, 76.0, 0.75),
+        (1, 3.42, 78.0, 0.40),
+        (2, 0.0, 81.0, 0.43),
+        (2, 0.82, 83.0, 0.39),
+        (2, 1.50, 86.0, 0.83),
+        (2, 2.72, 85.0, 0.42),
+        (2, 3.42, 81.0, 0.45),
+        (3, 0.14, 79.0, 0.40),
+        (3, 1.10, 76.0, 0.44),
+        (3, 1.78, 73.0, 0.54),
+        (3, 2.75, 76.0, 0.83),
     ];
-    let mut s = Song::new(116.0, 32, 0x2468_ACE1);
-    for bar in 0..8 {
-        let b0 = bar as f32 * 4.0;
-        for (q, off) in [0.0, 0.0, 7.0, 0.0].iter().enumerate() {
-            s.note(b0 + q as f32, 0.9, BASS[bar] + off, 0.30, Osc::Tri);
-        }
-        for e in 0..8 {
-            let tone = CHORDS[bar][[0, 1, 2, 1][e % 4]] + 12.0;
-            s.note(b0 + e as f32 * 0.5, 0.45, tone, 0.05, Osc::Square(0.25));
-        }
-        s.kick(b0, 0.55);
-        s.kick(b0 + 2.0, 0.55);
-        s.snare(b0 + 1.0, 0.26);
-        s.snare(b0 + 3.0, 0.26);
-        for e in 0..8 {
-            s.hat(b0 + e as f32 * 0.5, if e % 2 == 0 { 0.10 } else { 0.06 });
-        }
-    }
-    for &(bar, beat, midi, len) in MELODY {
-        s.note(bar * 4.0 + beat, len, midi, 0.12, Osc::Square(0.5));
-    }
-    s.finish()
-}
-
-/// Race: 16 bars of A minor at 150 BPM, with a breakdown before the second hook.
-pub fn race_song() -> Vec<f32> {
-    const BASS: [f32; 8] = [45.0, 41.0, 48.0, 43.0, 45.0, 41.0, 43.0, 40.0];
-    const ARP: [[f32; 4]; 8] = [
-        [69.0, 72.0, 76.0, 81.0],
-        [69.0, 72.0, 77.0, 81.0],
-        [67.0, 72.0, 76.0, 79.0],
-        [67.0, 71.0, 74.0, 79.0],
-        [69.0, 72.0, 76.0, 81.0],
-        [69.0, 72.0, 77.0, 81.0],
-        [67.0, 71.0, 74.0, 79.0],
-        [68.0, 71.0, 76.0, 80.0],
+    const ANSWER: &[PhraseNote] = &[
+        (0, 0.22, 78.0, 0.58),
+        (0, 1.25, 79.0, 0.48),
+        (0, 2.62, 83.0, 0.94),
+        (1, 0.5, 81.0, 0.42),
+        (1, 1.1, 85.0, 0.58),
+        (1, 2.31, 81.0, 0.49),
+        (1, 3.35, 76.0, 0.50),
+        (2, 0.30, 79.0, 0.64),
+        (2, 1.25, 78.0, 0.43),
+        (2, 2.60, 74.0, 0.63),
+        (3, 0.68, 73.0, 0.43),
+        (3, 1.57, 76.0, 0.97),
+        (3, 3.05, 81.0, 0.67),
     ];
-    const MELODY: &[(f32, f32, f32, f32)] = &[
-        (0.0, 0.0, 76.0, 0.5),
-        (0.0, 0.5, 76.0, 0.5),
-        (0.0, 1.0, 79.0, 0.5),
-        (0.0, 1.5, 81.0, 1.0),
-        (0.0, 2.5, 79.0, 0.5),
-        (0.0, 3.0, 76.0, 1.0),
-        (1.0, 0.0, 77.0, 0.5),
-        (1.0, 0.5, 77.0, 0.5),
-        (1.0, 1.0, 81.0, 0.5),
-        (1.0, 1.5, 84.0, 1.0),
-        (1.0, 2.5, 81.0, 0.5),
-        (1.0, 3.0, 77.0, 1.0),
-        (2.0, 0.0, 79.0, 0.5),
-        (2.0, 0.5, 79.0, 0.5),
-        (2.0, 1.0, 84.0, 0.5),
-        (2.0, 1.5, 88.0, 1.0),
-        (2.0, 2.5, 86.0, 0.5),
-        (2.0, 3.0, 84.0, 1.0),
-        (3.0, 0.0, 83.0, 1.0),
-        (3.0, 1.0, 79.0, 1.0),
-        (3.0, 2.0, 74.0, 1.0),
-        (3.0, 3.0, 83.0, 1.0),
-    ];
-    let mut s = Song::new(150.0, 64, 0x1357_9BDF);
-    for bar in 0..16 {
-        let chord = bar % BASS.len();
-        let b0 = bar as f32 * 4.0;
-        let breakdown = (4..8).contains(&bar);
-        for e in 0..8 {
-            let midi = BASS[chord] + if e % 2 == 1 { 12.0 } else { 0.0 };
-            let amp = if e % 2 == 0 { 0.36 } else { 0.23 };
-            s.note(b0 + e as f32 * 0.5, 0.42, midi, amp, Osc::Tri);
-            s.note(b0 + e as f32 * 0.5, 0.27, midi, amp * 0.14, Osc::Saw);
+    let mut s = Song::new(LOBBY_BPM, LOBBY_BARS * 4, 0x2468_ACE1);
+    for bar in 0..LOBBY_BARS {
+        let chord = bar % ROOTS.len();
+        let base = bar as f32 * 4.0;
+        let section = bar / 8;
+        let root = ROOTS[chord];
+        for (beat, length, offset, gain) in [
+            (0.0, 0.62, 0.0, 0.36),
+            (0.92, 0.40, 12.0, 0.24),
+            (1.58, 0.49, 7.0, 0.30),
+            (2.46, 0.55, 0.0, 0.35),
+            (3.32, 0.40, 7.0, 0.25),
+        ] {
+            s.note(base + beat, length, root + offset, gain, Voice::Bass);
         }
-        if bar >= 4 {
-            for k in 0..16 {
-                let amp = if k % 4 == 2 { 0.10 } else { 0.060 };
-                s.note(b0 + k as f32 * 0.25, 0.22, ARP[chord][k % 4], amp, Osc::Pluck);
+        let keys = CHORDS[chord];
+        s.chord(base, 1.44, &keys, 0.107, Voice::Keys);
+        s.chord(base + 1.55, 0.51, &keys, 0.124, Voice::Keys);
+        s.chord(base + 2.67, 0.82, &keys[1..], 0.09, Voice::Keys);
+        if section > 0 {
+            for (i, midi) in keys.iter().enumerate() {
+                s.note(base + 2.0 + i as f32 * 0.41, 0.31, midi + 12.0, 0.062, Voice::Pluck);
             }
         }
-        for q in 0..4 {
-            if !breakdown || q % 2 == 0 {
-                s.kick(b0 + q as f32, if q % 2 == 0 { 0.63 } else { 0.52 });
-            }
-        }
+        s.kick(base, 0.43);
+        s.kick(base + 2.48, 0.36);
         if bar % 4 == 3 {
-            s.kick(b0 + 3.5, 0.35);
+            s.kick(base + 3.68, 0.23);
         }
-        s.snare(b0 + 1.0, 0.42);
-        s.snare(b0 + 3.0, 0.38);
-        s.snare(b0 + 2.75, 0.09);
-        for k in 0..16 {
-            let levels = [0.053, 0.027, 0.099, 0.039];
+        s.snare(base + 1.0, 0.32);
+        s.snare(base + 3.0, 0.35);
+        if bar % 4 == 1 {
+            s.snare(base + 2.68, 0.097);
+        }
+        for i in 0..8 {
+            let swung = i as f32 * 0.5 + if i % 2 == 1 { 0.067 } else { 0.0 };
             s.hat(
-                b0 + k as f32 * 0.25 + if k % 2 == 1 { 0.028 } else { 0.0 },
-                levels[k % 4],
+                base + swung,
+                if i % 2 == 1 { 0.13 } else { 0.076 },
+                section > 0 && i == 5,
             );
         }
     }
-    for &(bar, beat, midi, len) in MELODY {
-        let start = bar * 4.0 + beat;
-        s.note(start, len, midi, 0.28, Osc::Pluck);
-        s.note(start + 32.0, len, midi, 0.22, Osc::Pluck);
-        s.note(start + 32.0 + 0.75, len.min(0.55), midi - 12.0, 0.08, Osc::Pluck);
+    s.phrase(0, THEME, 0.34, Voice::Keys, true);
+    s.phrase(4, ANSWER, 0.28, Voice::Pluck, true);
+    s.phrase(8, ANSWER, 0.31, Voice::Keys, true);
+    s.phrase(12, THEME, 0.28, Voice::Pluck, true);
+    s.phrase(16, THEME, 0.31, Voice::Lead, true);
+    s.phrase(20, ANSWER, 0.29, Voice::Keys, true);
+    s.finish()
+}
+
+const RACE_BPM: f32 = 148.0;
+const RACE_BARS: usize = 40;
+
+/// A full street-race arrangement: the opening hook, two different
+/// breakdowns, and two returns with added harmony and a busier rhythm.
+pub fn race_song() -> Vec<f32> {
+    const ROOTS: [f32; 8] = [42.0, 38.0, 45.0, 40.0, 47.0, 38.0, 43.0, 37.0];
+    const CHORDS: [[f32; 4]; 8] = [
+        [57.0, 61.0, 64.0, 66.0],
+        [54.0, 57.0, 61.0, 64.0],
+        [57.0, 61.0, 64.0, 71.0],
+        [56.0, 59.0, 62.0, 66.0],
+        [57.0, 62.0, 66.0, 69.0],
+        [57.0, 61.0, 64.0, 66.0],
+        [55.0, 59.0, 62.0, 66.0],
+        [56.0, 59.0, 61.0, 65.0],
+    ];
+    const HOOK: &[PhraseNote] = &[
+        (0, 0.0, 78.0, 0.42),
+        (0, 0.80, 81.0, 0.42),
+        (0, 1.50, 85.0, 0.93),
+        (0, 2.75, 83.0, 0.39),
+        (0, 3.25, 81.0, 0.63),
+        (1, 0.22, 78.0, 0.57),
+        (1, 1.0, 76.0, 0.38),
+        (1, 1.52, 73.0, 0.80),
+        (1, 2.82, 76.0, 0.40),
+        (1, 3.35, 78.0, 0.42),
+        (2, 0.0, 81.0, 0.42),
+        (2, 0.80, 83.0, 0.43),
+        (2, 1.51, 85.0, 0.49),
+        (2, 2.22, 88.0, 0.97),
+        (2, 3.45, 85.0, 0.43),
+        (3, 0.22, 83.0, 0.54),
+        (3, 1.0, 81.0, 0.43),
+        (3, 1.76, 76.0, 0.64),
+        (3, 2.82, 73.0, 0.88),
+    ];
+    const RESPONSE: &[PhraseNote] = &[
+        (0, 0.46, 78.0, 0.48),
+        (0, 1.07, 81.0, 0.44),
+        (0, 1.69, 86.0, 0.89),
+        (0, 2.94, 85.0, 0.46),
+        (0, 3.50, 83.0, 0.36),
+        (1, 0.10, 81.0, 1.03),
+        (1, 1.50, 78.0, 0.54),
+        (1, 2.32, 76.0, 0.43),
+        (1, 3.08, 73.0, 0.73),
+        (2, 0.35, 79.0, 0.59),
+        (2, 1.13, 83.0, 0.64),
+        (2, 2.09, 86.0, 1.18),
+        (3, 0.36, 85.0, 0.69),
+        (3, 1.36, 80.0, 0.54),
+        (3, 2.39, 77.0, 0.45),
+        (3, 3.02, 73.0, 0.94),
+    ];
+    let mut s = Song::new(RACE_BPM, RACE_BARS * 4, 0x1357_9BDF);
+    for bar in 0..RACE_BARS {
+        let section = bar / 8;
+        let chord = bar % ROOTS.len();
+        let base = bar as f32 * 4.0;
+        let root = ROOTS[chord];
+        let strip = matches!(section, 1 | 3);
+        let keys = CHORDS[chord];
+
+        for (beat, length, offset, gain) in [
+            (0.0, 0.38, 0.0, 0.42),
+            (0.58, 0.29, 12.0, 0.28),
+            (1.23, 0.42, 0.0, 0.39),
+            (1.83, 0.26, 7.0, 0.23),
+            (2.45, 0.38, 0.0, 0.43),
+            (3.04, 0.29, 12.0, 0.29),
+            (3.56, 0.35, 7.0, 0.33),
+        ] {
+            s.note(base + beat, length, root + offset, gain, Voice::Bass);
+        }
+        s.chord(base, 0.8, &keys, 0.091, Voice::Keys);
+        s.chord(base + 2.0, 0.55, &keys, 0.109, Voice::Keys);
+        if !strip {
+            s.chord(base + 0.79, 0.30, &keys[1..], 0.079, Voice::Brass);
+            s.chord(base + 3.46, 0.25, &keys[1..], 0.087, Voice::Brass);
+        }
+        if section > 0 {
+            for (i, index) in [0, 2, 1, 3, 1, 2].into_iter().enumerate() {
+                s.note(
+                    base + 0.38 + i as f32 * 0.53,
+                    0.27,
+                    keys[index] + 12.0,
+                    0.078,
+                    Voice::Pluck,
+                );
+            }
+        }
+
+        s.kick(base, 0.57);
+        s.kick(base + 2.45, 0.52);
+        if !strip || chord >= 4 {
+            s.kick(base + 1.58, 0.45);
+            s.kick(base + 3.55, 0.46);
+        }
+        s.snare(base + 1.0, 0.43);
+        s.snare(base + 3.0, 0.45);
+        if chord == 3 || chord == 7 {
+            s.snare(base + 3.48, 0.19);
+            s.snare(base + 3.75, 0.23);
+        } else if chord % 2 == 0 {
+            s.snare(base + 2.76, 0.11);
+        }
+        for i in 0..8 {
+            s.hat(
+                base + i as f32 * 0.5,
+                if i % 2 == 1 { 0.15 } else { 0.078 },
+                i == 3 || i == 7,
+            );
+        }
+        if section == 4 {
+            for beat in [0.77, 2.76, 3.77] {
+                s.hat(base + beat, 0.11, false);
+            }
+        }
     }
+    for bar in [0, 16, 32] {
+        s.phrase(bar, HOOK, 0.38, Voice::Lead, true);
+        s.phrase(bar + 4, RESPONSE, 0.35, Voice::Lead, true);
+    }
+    s.phrase(8, HOOK, 0.29, Voice::Pluck, true);
+    s.phrase(12, RESPONSE, 0.32, Voice::Keys, true);
+    s.phrase(24, RESPONSE, 0.30, Voice::Pluck, true);
+    s.phrase(28, HOOK, 0.32, Voice::Brass, true);
     s.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn speaker_band_rms(samples: &[f32], peak: f32, level: f32) -> f32 {
+        let low = lowpass_periodic(samples, 300.0);
+        let high = lowpass_periodic(samples, 4000.0);
+        let source_peak = samples.iter().fold(0.0f32, |max, value| max.max(value.abs()));
+        let sum: f32 = high.iter().zip(low).map(|(h, l)| (h - l).powi(2)).sum();
+        (sum / samples.len() as f32).sqrt() * peak * level / source_peak
+    }
 
     /// The jump across the loop point is no larger than the largest jump
     /// inside the loop, so loops play without a click.
@@ -971,11 +1299,19 @@ mod tests {
         assert_eq!(squeal.len(), RATE as usize / 2);
         assert_seamless("squeal", &squeal);
         let lobby = lobby_song();
-        assert!((lobby.len() as f32 / RATE as f32 - 32.0 * 60.0 / 116.0).abs() < 0.01);
+        assert!((lobby.len() as f32 / RATE as f32 - LOBBY_BARS as f32 * 240.0 / LOBBY_BPM).abs() < 0.01);
         assert_seamless("lobby", &lobby);
         let race = race_song();
-        assert!((race.len() as f32 / RATE as f32 - 25.6).abs() < 0.01);
+        assert!((race.len() as f32 / RATE as f32 - RACE_BARS as f32 * 240.0 / RACE_BPM).abs() < 0.01);
         assert_seamless("race", &race);
+        // Keep the lead above either steady effect at their full race levels on a small speaker.
+        let music = speaker_band_rms(&race, SCORE_PEAK, RACE_SCORE_LEVEL);
+        let motor = speaker_band_rms(&engine, 0.9, 0.25);
+        let tire = speaker_band_rms(&squeal, 0.8, SLIDE_LEVEL);
+        assert!(
+            music > 1.4 * motor.max(tire),
+            "music={music:.3}, motor={motor:.3}, tire={tire:.3}"
+        );
     }
 
     #[test]
@@ -996,6 +1332,8 @@ mod tests {
     #[test]
     fn short_race_cues_have_clean_edges_and_headroom() {
         for cue in [
+            RaceCue::Launch,
+            RaceCue::Pad,
             RaceCue::Mini,
             RaceCue::Double,
             RaceCue::Nitro,
@@ -1013,5 +1351,17 @@ mod tests {
         let impact = RaceCue::Impact.pcm();
         let contact = RaceCue::Contact.pcm();
         assert!(impact.len() > contact.len() * 2);
+        for cue in [
+            ScoreCue::Count,
+            ScoreCue::Go,
+            ScoreCue::Lap,
+            ScoreCue::FinalLap,
+            ScoreCue::Finish,
+        ] {
+            let pcm = cue.pcm();
+            let peak = pcm.iter().copied().map(i16::abs).max().unwrap();
+            assert_eq!((pcm[0], pcm[pcm.len() - 1]), (0, 0));
+            assert!((11000..20000).contains(&peak));
+        }
     }
 }
