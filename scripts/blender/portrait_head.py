@@ -8,7 +8,7 @@ Source coordinates use the top-left of the concept sheet as the origin.
 
 from math import cos, sin, pi, sqrt, tau
 from mathutils import Vector
-from racer_face import IRIS_X, IRIS_Y, Sculpt, face_form, interpolate as lerp, section
+from racer_face import IRIS_X, IRIS_Y, SCALE, Sculpt, face_form, interpolate as lerp, section
 
 # X pivot, Y pivot, eyes, tip of nose, upper lip, lower lip, chin
 PROFILES = {
@@ -17,7 +17,6 @@ PROFILES = {
     "aya": (1084, 411, ((1021, 465), (1139, 457)), 493, 523, 529, 571),
     "rin": (1476, 411, ((1411, 457), (1531, 454)), 491, 520, 525, 570),
 }
-SCALE = 0.00208
 
 
 class Portrait:
@@ -60,11 +59,11 @@ class Portrait:
             (160, self.chin),
         ]
 
-        def row(coords, paint):
+        def row(coords):
             out = []
             for dx, t, d in coords:
                 u = v = -1
-                if paint and not self.r.small:
+                if not self.r.small:
                     # Compress only the final contour texels at the temples.
                     # The iris, lashes and mouth sample the exact drawing.
                     v = lerp(warp, t)[0]
@@ -103,91 +102,93 @@ class Portrait:
                 out.append((self.cx + dx, self.cy + t, d, u, v))
             return out
 
-        if self.r.close:
-            patch = Sculpt()
-            patch.skin(front, back)
-            points = row(patch.points, True)
-            self.r.surface(
-                "Face form",
-                [self.vertex(x, y, z) for x, y, z, _, _ in points],
-                patch.faces,
-                self.skin,
-                [(u, v) for _, _, _, u, v in points],
-            )
-            mesh = self.r.parts[-1].data
-            # Separate the temples from the front drawing. The front sheet
-            # has locks over the cheeks, ending directly beside the lashes.
-            uv = mesh.uv_layers.active.data
-            for polygon in mesh.polygons[: patch.front_count]:
-                x, _, z = polygon.center - self.r.h
-                y = -z / self.size
-                edge = lerp(
-                    [
-                        (16, 143),
-                        (37, 107),
-                        (53, 104),
-                        (64, 96),
-                        (74, 85),
-                        (81, 77),
-                        (110, 70),
-                        (130, 62),
-                        (145, 45),
-                    ],
-                    y,
-                )[0]
-                if abs(x) / self.size < edge:
-                    continue
-                for i in polygon.loop_indices:
-                    dx, t, _ = patch.points[mesh.loops[i].vertex_index]
-                    # Sample the skin between the lower lash and the jaw.
-                    # Follow the original UV at the front edge of the blush.
-                    fade = min(1, max(0, (abs(dx) - 70) / 46))
-                    v = (
-                        lerp(
-                            [
-                                (38, self.nose + 15),
-                                (75, self.nose + 9),
-                                (90, self.nose + 13),
-                                (112, self.lip + 10),
-                                (156, self.chin - 6),
-                            ],
-                            t,
-                        )[0]
-                        + fade * 7
-                    )
-                    width = lerp([(0, 61), (92, 62), (122, 49), (151, 16), (161, 1)], t)[0]
-                    u = self.cx + min(abs(dx), width - 14 * fade) * (1 if dx >= 0 else -1)
-                    weight = min(1, max((87 - t) / 9, (abs(dx) - 73) / 13, 0))
-                    a, b = uv[i].uv
-                    uv[i].uv = (a + (u / 1672 - a) * weight, b + (1 - v / 941 - b) * weight)
-            self.wrap_nape(mesh, patch)
-        else:
-            self.grid("Face form", [row(points, True) for points in front], self.skin)
-            self.grid("Nape skin", [row(points, False) for points in back], self.skin)
+        patch = Sculpt()
+        patch.skin(front, back, detailed=self.r.close)
+        points = row(patch.points)
+        self.r.surface(
+            "Face form",
+            [self.vertex(x, y, z) for x, y, z, _, _ in points],
+            patch.faces,
+            self.skin,
+            [(u, v) for _, _, _, u, v in points],
+        )
         if self.r.small:
+            # Rival faces are uniformly vertex coloured on both sides.
             return
+        self.paint_cheeks(self.r.parts[-1].data, patch)
         for side in range(2):
-            sign = side * 2 - 1
-            # Reuse one clean ear swatch. The other three painted ears
-            # have locks across their upper edge.
-            if self.r.close:
-                ear = Sculpt()
-                ear.ear(ears[side])
-                self.r.surface(
-                    "Ear",
-                    [self.vertex(self.cx + x, self.cy + y, d + 25) for x, y, d in ear.points],
-                    ear.faces,
-                    self.skin,
-                    [(363 + (x * sign - 126) * 0.53, 484 + (y - 71) * 0.54) for x, y, d in ear.points],
-                )
+            self.ear(side, ears)
+
+    def paint_cheeks(self, mesh, patch):
+        # Separate the temples from the front drawing. The front sheet
+        # has locks over the cheeks, ending directly beside the lashes.
+        uv = mesh.uv_layers.active.data
+        for polygon in mesh.polygons[: patch.front_count]:
+            x, _, z = polygon.center - self.r.h
+            y = -z / self.size
+            edge = lerp(
+                [
+                    (16, 143),
+                    (37, 107),
+                    (53, 104),
+                    (64, 96),
+                    (74, 85),
+                    (81, 77),
+                    (110, 70),
+                    (130, 62),
+                    (145, 45),
+                ],
+                y,
+            )[0]
+            if abs(x) / self.size < edge:
                 continue
-            self.r.egg(
+            for i in polygon.loop_indices:
+                dx, t, _ = patch.points[mesh.loops[i].vertex_index]
+                # Sample the skin between the lower lash and the jaw.
+                # Follow the original UV at the front edge of the blush.
+                fade = min(1, max(0, (abs(dx) - 70) / 46))
+                v = (
+                    lerp(
+                        [
+                            (38, self.nose + 15),
+                            (75, self.nose + 9),
+                            (90, self.nose + 13),
+                            (112, self.lip + 10),
+                            (156, self.chin - 6),
+                        ],
+                        t,
+                    )[0]
+                    + fade * 7
+                )
+                width = lerp([(0, 61), (92, 62), (122, 49), (151, 16), (161, 1)], t)[0]
+                u = self.cx + min(abs(dx), width - 14 * fade) * (1 if dx >= 0 else -1)
+                weight = min(1, max((87 - t) / 9, (abs(dx) - 73) / 13, 0))
+                a, b = uv[i].uv
+                uv[i].uv = (a + (u / 1672 - a) * weight, b + (1 - v / 941 - b) * weight)
+        self.wrap_nape(mesh, patch)
+
+    def ear(self, side, ears):
+        sign = side * 2 - 1
+        # Reuse one clean ear swatch. The other three painted ears
+        # have locks across their upper edge.
+        if self.r.close:
+            ear = Sculpt()
+            ear.ear(ears[side])
+            self.r.surface(
+                "Ear",
+                [self.vertex(self.cx + x, self.cy + y, d + 25) for x, y, d in ear.points],
+                ear.faces,
                 self.skin,
-                self.vertex(self.cx + 123 * sign, self.cy + 71, 18),
-                (0.048, 0.032, 0.062),
-                5,
-                3,
+                [(363 + (x * sign - 126) * 0.53, 484 + (y - 71) * 0.54) for x, y, d in ear.points],
             )
+            return
+        self.r.egg(
+            self.skin,
+            self.vertex(self.cx + 123 * sign, self.cy + 71, 18),
+            (0.048, 0.032, 0.062),
+            5,
+            3,
+        )
 
     def wrap_nape(self, mesh, patch):
         """Continue the cheek island across the welded jaw and nape."""
@@ -219,6 +220,21 @@ class Portrait:
             v += max(0, self.chin - 13 - v) * min(1, (1 - q) / 0.61)
             u = self.cx + (1 if x > 0 else -1) * width * min(1, q / 0.58)
             uv[loop.index].uv = (u / 1672, 1 - v / 941)
+
+        # The last few rows of the reference contain a dark painted outline.
+        # Stop short of it across the whole underside, including the chin fan.
+        # The renderer should cast the shadow here as the head turns.
+        jaw = {}
+        for loop in mesh.loops:
+            i = loop.vertex_index
+            if patch.points[i][1] < 91:
+                continue
+            if i not in jaw:
+                u, v = uv[loop.index].uv
+                x = abs(u * 1672 - self.cx)
+                margin = lerp([(0, 13), (14, 14), (30, 19), (54, 29), (80, 48)], x)[0]
+                jaw[i] = (u, max(v, 1 - (self.chin - margin) / 941))
+            uv[loop.index].uv = jaw[i]
 
     def swatch(self, u, v):
         # Clean colour ribbons on the crown for surfaces facing away from

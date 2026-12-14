@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cclib as L
 from portrait_head import Portrait
 from portrait_jacket import build_jacket
+from racer_face import head_pivot
 from racer_paint import bake
 from racing_suits import build_suit
 
@@ -92,7 +93,7 @@ class Racer:
         self.name, self.bike = name, bike
         self.close, self.small = lod in ("_close", "_studio"), lod == "_ai"
         self.studio = lod == "_studio"
-        self.h = Vector((0, -0.30 if bike else 0, 0.697))
+        self.h = Vector(head_pivot(bike))
         self.parts, self.materials = [], {}
         self.lining_colors = {}
         self.suit, self.scarf, self.shadow, self.hair, self.light, self.spark = TEAMS[name]

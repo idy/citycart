@@ -9,6 +9,9 @@ import sys
 import tomllib
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+from blender.racer_face import SCALE, face_form, head_pivot
+
 ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
 errors = []
 
@@ -180,6 +183,37 @@ atlas = veh_dir / "common" / "racers.png"
 if not atlas.is_file() or atlas.read_bytes()[:24] != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 1672, 941):
     fail("racers.png must be the 1672x941 artwork used to register the faces")
 
+def check_jaw(path, doc, bike, close):
+    """A split normal, UV or colour creates two GLB vertices at the same jaw point."""
+    rows = face_form("close" if close else "race")[0][1:-1]
+    contour = list(rows[-1])  # Bottom edge of the chin fan.
+    for row in rows:
+        if row[0][1] >= 65:
+            contour.extend((row[0], row[-1]))
+    _, forward, height = head_pivot(bike)
+
+    def key(x, y, z):
+        return round(x, 5), round(y, 5), round(z, 5)
+
+    # glTF uses Y up, Z forward. The character exporter bakes the seat pose.
+    counts = {key(x*SCALE, height-y*SCALE, z*SCALE-forward): 0 for x, y, z in contour}
+    raw = path.read_bytes()
+    binary = 28 + struct.unpack_from("<I", raw, 12)[0]
+    for mesh in doc["meshes"]:
+        for part in mesh["primitives"]:
+            a = doc["accessors"][part["attributes"]["POSITION"]]
+            view = doc["bufferViews"][a["bufferView"]]
+            start = binary + view.get("byteOffset", 0) + a.get("byteOffset", 0)
+            step = view.get("byteStride", 12)
+            for i in range(a["count"]):
+                point = key(*struct.unpack_from("<3f", raw, start + i * step))
+                if point in counts:
+                    counts[point] += 1
+    broken = sum(n != 1 for n in counts.values())
+    if broken:
+        fail(f"{path.name} has {broken} split or missing jaw vertices")
+
+
 # The studio bust shares its head with both riding poses.
 for driver in ("blaze", "sprout", "aya", "rin"):
     for pose in ("", "_bike", "_studio"):
@@ -190,6 +224,8 @@ for driver in ("blaze", "sprout", "aya", "rin"):
                 fail(f"missing {path.relative_to(ROOT)}")
                 continue
             driver_asset = parse_glb(path)
+            if lod != "_ai":
+                check_jaw(path, driver_asset["doc"], pose == "_bike", pose == "_studio" or lod == "_close")
             count = driver_asset["tris"]
             for mesh in driver_asset["doc"]["meshes"]:
                 for part in mesh["primitives"]:

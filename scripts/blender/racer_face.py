@@ -8,6 +8,13 @@ shape is independent of the four UV registrations in portrait_head.py.
 from functools import lru_cache
 from math import atan2, cos, exp, pi, sin, sqrt, tau
 
+# Reference pixels to metres and the local Blender seat-to-head offset.
+SCALE = 0.00208
+
+
+def head_pivot(bike):
+    return (0, -0.30 if bike else 0, 0.697)
+
 
 def interpolate(keys, at):
     if at <= keys[0][0]:
@@ -129,7 +136,7 @@ def gaze(side, p):
 
 
 class Sculpt:
-    """Indexed face loops for the skin and ears of the shared close model."""
+    """Indexed skin shared by the race and close models."""
 
     def __init__(self):
         self.points = []
@@ -257,18 +264,21 @@ class Sculpt:
         self.close(rim, rows[-1][0])
         self.validate()
 
-    def skin(self, front, nape):
+    def skin(self, front, nape, *, detailed=True):
         rows, back = front[1:-1], nape[1:-1]
         # Edge loops fit directly into the skin. No overlay discs or detached
         # eyelids. Unused grid points inside each opening are never exported.
-        n = len(rows[0]) // 2
-        ys = [row[0][1] for row in rows]
-        eye_top, eye_end, lip_top, lip_end = [ys.index(t) for t in (0, 84, 95, 129)]
-        boxes = [
-            (n + 3, n + 14, eye_top, eye_end),
-            (n - 14, n - 3, eye_top, eye_end),
-            (n - 6, n + 6, lip_top, lip_end),
-        ]
+        columns = len(rows[0]) - 1
+        boxes = []
+        if detailed:
+            n = columns // 2
+            ys = [row[0][1] for row in rows]
+            eye_top, eye_end, lip_top, lip_end = [ys.index(t) for t in (0, 84, 95, 129)]
+            boxes = [
+                (n + 3, n + 14, eye_top, eye_end),
+                (n - 14, n - 3, eye_top, eye_end),
+                (n - 6, n + 6, lip_top, lip_end),
+            ]
         grid = {}
         for j, row in enumerate(rows):
             for i, xyz in enumerate(row):
@@ -276,7 +286,7 @@ class Sculpt:
                     continue
                 grid[i, j] = self.point(xyz)
         for j in range(len(rows) - 1):
-            for i in range(n * 2):
+            for i in range(columns):
                 if any(l <= i < r and top <= j < bottom for l, r, top, bottom in boxes):
                     continue
                 self.faces.append((grid[i, j], grid[i, j + 1], grid[i + 1, j + 1], grid[i + 1, j]))
@@ -291,12 +301,12 @@ class Sculpt:
         # along the jaw. Record where the UVs wrap around to the nape.
         self.front_count = len(self.faces)
         for j, row in enumerate(back):
-            ring = [grid[2 * n, j]] + [self.point(p) for p in row[1:-1]] + [grid[0, j]]
+            ring = [grid[columns, j]] + [self.point(p) for p in row[1:-1]] + [grid[0, j]]
             if j:
                 for i in range(1, len(ring)):
                     self.faces.append((last[i - 1], ring[i - 1], ring[i], last[i]))
             if j == 0 or j == len(back) - 1:
-                rim = [grid[i, j] for i in range(2 * n)] + ring[:-1]
+                rim = [grid[i, j] for i in range(columns)] + ring[:-1]
                 y = front[-1 if j else 0][0][1]
                 self.close(rim if j else rim[::-1], (0, y, section(y)[1]))
             last = ring
