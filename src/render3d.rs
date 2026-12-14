@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CString;
 
 mod bridges;
+mod paving;
 mod sunlight;
 
 const GLES: bool = cfg!(any(feature = "gizlet-os", target_os = "emscripten"));
@@ -95,8 +96,9 @@ uniform sampler2D texture0;
 uniform sampler2D shadowHeight;
 uniform vec3 fogCol;
 uniform float alphaScale;
+uniform float mipBias;
 void main() {
-    vec4 tex = texture2D(texture0, vUV);
+    vec4 tex = texture2D(texture0, vUV, mipBias);
     vec3 lit = tex.rgb * vCol.rgb * vLight + vRim;
     float shadow = 0.0;
     if (vShadow.z < 1.0) {
@@ -173,6 +175,7 @@ struct ShaderLocs {
     shadow_height: i32,
     shadow_map: i32,
     alpha_scale: i32,
+    mip_bias: i32,
 }
 
 impl ShaderLocs {
@@ -200,6 +203,7 @@ impl ShaderLocs {
             shadow_height: loc("shadowHeight"),
             shadow_map: loc("shadowMap"),
             alpha_scale: loc("alphaScale"),
+            mip_bias: loc("mipBias"),
         }
     }
 }
@@ -209,6 +213,7 @@ pub struct BakedTrack3D {
     city_gp: bool,
     pub road_mesh: Option<GpuMesh>,
     pub road_tex: Option<OwnedTexture>,
+    paving: Option<paving::Paving>,
     pub ground_mesh: Option<GpuMesh>,
     ground_tex: Option<OwnedTexture>,
     shadows: Option<sunlight::HeightMap>,
@@ -1672,6 +1677,7 @@ impl Renderer3D {
                 city_gp,
                 road_mesh: None,
                 road_tex: None,
+                paving: None,
                 ground_mesh: make_practice_ground(arena),
                 ground_tex: make_practice_tex(),
                 shadows: None,
@@ -1689,8 +1695,10 @@ impl Renderer3D {
         let mut prop_chunks: Vec<[CpuMesh; 2]> = (0..n_chunks).map(|_| Default::default()).collect();
         let chunk_of = |s: f32| ((s.max(0.0) / PROP_CHUNK_M) as usize).min(n_chunks - 1);
         let n = track.segs.len();
-        let (ps0, ps1, plat) = track.pit_range;
-        let road_repeat = (track.total_len / 18.0).round() / track.total_len;
+        let kit = reg.kit(&def.kit);
+        let paving = paving::Paving::bake(track, city_gp, &kit.dir.join("paving.png"), self.handheld_mode);
+        let inset = if paving.is_some() { paving::INSET } else { 0.0 };
+        let tile_step = paving::tile_step(track);
 
         for i in 0..n {
             let a = track.segs[i];
@@ -1699,89 +1707,78 @@ impl Renderer3D {
             let cw = 0.55;
             let ci = chunk_of(a.s);
             let [left, right] = &mut prop_chunks[ci];
-            // Road + curbs baked seamlessly into ONE textured strip via `road.png`!
+            // The asphalt ends where the sloped painted shoulders begin.
             let a_l = a.pos - a.right * (a.half_width + cw);
             let a_r = a.pos + a.right * (a.half_width + cw);
             let b_l = b.pos - b.right * (b.half_width + cw);
             let b_r = b.pos + b.right * (b.half_width + cw);
-            let v0 = a.s * road_repeat;
-            let v1 = (a.s + track.seg_step) * road_repeat;
+            let [v0, v1] = paving::tile_v(i, tile_step, 0.0);
             push_quad_uv(
                 &mut road,
-                a_l,
-                a_r,
-                b_r,
-                b_l,
+                a_l.lerp(a_r, inset),
+                a_r.lerp(a_l, inset),
+                b_r.lerp(b_l, inset),
+                b_l.lerp(b_r, inset),
                 up,
-                [[0.0, v0], [1.0, v0], [1.0, v1], [0.0, v1]],
+                [[inset, v0], [1.0 - inset, v0], [1.0 - inset, v1], [inset, v1]],
                 [255, 255, 255, 255],
             );
 
-            // Bake the stone coping and occlusion into the existing street batches.
-            let walk = |mesh: &mut CpuMesh, edge_a: V3, edge_b: V3, side: f32| {
-                let outer_a = edge_a + a.right * (side * 4.6) + a.up * 0.22;
-                let outer_b = edge_b + b.right * (side * 4.6) + b.up * 0.22;
-                let shoulder_a = edge_a + a.right * (side * 0.32) + a.up * 0.26;
-                let shoulder_b = edge_b + b.right * (side * 0.32) + b.up * 0.26;
-                let lip_a = edge_a + a.up * 0.26;
-                let lip_b = edge_b + b.up * 0.26;
-                let paver = if i % 3 == 0 {
-                    [182, 172, 158, 255]
+            // Older kits have a full-width road texture and plain stone sidewalks.
+            if paving.is_none() {
+                let (ps0, ps1, plat) = track.pit_range;
+                let pit = city_gp && a.s >= ps0 - 28.0 && a.s <= ps1 + 18.0;
+                let out_a = if pit {
+                    a.pos + a.right * (plat - 3.6)
                 } else {
-                    [175, 166, 154, 255]
+                    a_l - a.right * 4.6
                 };
-                let coping = if i % 4 == 0 {
-                    [195, 177, 147, 255]
+                let out_b = if pit {
+                    b.pos + b.right * (plat - 3.6)
                 } else {
-                    [199, 190, 173, 255]
+                    b_l - b.right * 4.6
                 };
-                let vertex = mesh.colors.len();
-                if side < 0.0 {
-                    push_quad(mesh, shoulder_a, lip_a, lip_b, shoulder_b, up, coping);
-                    push_quad(mesh, shoulder_a, shoulder_b, outer_b, outer_a, up, paver);
-                    push_quad(mesh, edge_a, edge_b, lip_b, lip_a, a.right, [91, 96, 103, 255]);
-                } else {
-                    push_quad(mesh, lip_a, shoulder_a, shoulder_b, lip_b, up, coping);
-                    push_quad(mesh, shoulder_b, shoulder_a, outer_a, outer_b, up, paver);
-                    push_quad(mesh, edge_b, edge_a, lip_a, lip_b, -a.right, [91, 96, 103, 255]);
-                }
-                // Faces are in winding order with the outer sidewalk vertices
-                // and the foot of the rail next to each other in the buffer.
-                mesh.colors[vertex + 6..vertex + 8].fill([135, 135, 136, 255]);
-                mesh.colors[vertex + 8..vertex + 10].fill([45, 51, 64, 255]);
-            };
-            let in_pit_span = city_gp && a.s >= ps0 - 28.0 && a.s <= ps1 + 18.0;
-            if !in_pit_span {
-                walk(left, a_l, b_l, -1.0);
-            } else {
-                // Pit lane concrete bay on left side
-                let pit_outer_a = a.pos + a.right * (plat - 3.6);
-                let pit_outer_b = b.pos + b.right * (plat - 3.6);
-                let pit_col = if (i / 2) % 2 == 0 {
-                    [85, 129, 133, 255]
-                } else {
-                    [94, 142, 146, 255]
-                };
+                let height = if pit { 0.0 } else { 0.22 };
+                let color = if pit { [80, 115, 128, 255] } else { [180, 172, 154, 255] };
                 push_quad(
                     left,
-                    pit_outer_a + up * 0.03,
-                    a_l + up * 0.03,
-                    b_l + b.up * 0.03,
-                    pit_outer_b + b.up * 0.03,
+                    out_a + up * height,
+                    a_l + up * height,
+                    b_l + b.up * height,
+                    out_b + b.up * height,
                     up,
-                    pit_col,
+                    color,
                 );
                 push_quad(
-                    left,
-                    pit_outer_a,
-                    pit_outer_b,
-                    pit_outer_b + b.up * 0.58,
-                    pit_outer_a + up * 0.58,
-                    a.right,
-                    [63, 75, 91, 255],
+                    right,
+                    a_r + up * 0.22,
+                    a_r + a.right * 4.6 + up * 0.22,
+                    b_r + b.right * 4.6 + b.up * 0.22,
+                    b_r + b.up * 0.22,
+                    up,
+                    [180, 172, 154, 255],
+                );
+                if !pit {
+                    push_quad(
+                        left,
+                        a_l,
+                        b_l,
+                        b_l + b.up * height,
+                        a_l + up * height,
+                        a.right,
+                        [91, 96, 103, 255],
+                    );
+                }
+                push_quad(
+                    right,
+                    b_r,
+                    a_r,
+                    a_r + up * 0.22,
+                    b_r + b.up * 0.22,
+                    -a.right,
+                    [91, 96, 103, 255],
                 );
             }
-            walk(right, a_r, b_r, 1.0);
 
             if !def.bridges.is_empty()
                 && a.pos.y > 2.4
@@ -1839,40 +1836,30 @@ impl Renderer3D {
         // Checkered timing line and a low-profile race gantry.
         let props = &mut prop_chunks[0][0];
         let s0 = track.sample(0.0);
-        let s1 = track.sample(3.4);
-        let sq = 8usize;
-        for k in 0..sq {
-            let f0 = -1.0 + 2.0 * (k as f32 / sq as f32);
-            let f1 = -1.0 + 2.0 * ((k + 1) as f32 / sq as f32);
-            let c1 = if k % 2 == 0 {
-                [252, 252, 255, 255]
-            } else {
-                [22, 28, 42, 255]
-            };
-            let c2 = if k % 2 == 1 {
-                [252, 252, 255, 255]
-            } else {
-                [22, 28, 42, 255]
-            };
-            let mid_pos = s0.pos.lerp(s1.pos, 0.5);
-            push_quad(
-                props,
-                s0.pos + s0.right * (s0.half_width * f0) + s0.up * 0.06,
-                s0.pos + s0.right * (s0.half_width * f1) + s0.up * 0.06,
-                mid_pos + s0.right * (s0.half_width * f1) + s0.up * 0.06,
-                mid_pos + s0.right * (s0.half_width * f0) + s0.up * 0.06,
-                s0.up,
-                c1,
-            );
-            push_quad(
-                props,
-                mid_pos + s0.right * (s0.half_width * f0) + s0.up * 0.06,
-                mid_pos + s0.right * (s0.half_width * f1) + s0.up * 0.06,
-                s1.pos + s1.right * (s1.half_width * f1) + s1.up * 0.06,
-                s1.pos + s1.right * (s1.half_width * f0) + s1.up * 0.06,
-                s0.up,
-                c2,
-            );
+        if paving.is_some() {
+            paving::timing_line(&mut road, track);
+        } else {
+            for row in 0..2 {
+                for col in 0..16 {
+                    let size = s0.half_width / 8.0;
+                    let x = size * (col as f32 - 8.0);
+                    let y = size * row as f32;
+                    let color = if (row + col) % 2 == 0 {
+                        [225, 224, 209, 255]
+                    } else {
+                        [39, 45, 49, 255]
+                    };
+                    push_road_marking(
+                        props,
+                        track,
+                        0.0,
+                        0.0,
+                        [(x, y), (x + size, y), (x + size, y + size), (x, y + size)],
+                        0.035,
+                        color,
+                    );
+                }
+            }
         }
         let yaw0 = s0.fwd.x.atan2(s0.fwd.z);
         let gx = M4::translate(s0.pos).mul(M4::rot_y(yaw0));
@@ -1924,34 +1911,38 @@ impl Renderer3D {
             }
         }
 
-        // Paint the boost arrows onto the racing surface, following its pitch and bank.
-        for pad in &track.boost_pads {
-            let props = &mut prop_chunks[chunk_of(pad.s)][usize::from(pad.lateral > 0.0)];
-            let mut marking = |shape: [(f32, f32); 4], height, color| {
-                push_road_marking(props, track, pad.s, pad.lateral, shape, height, color);
-            };
-            marking(
-                [(-1.68, -3.15), (1.68, -3.15), (1.68, 3.15), (-1.68, 3.15)],
-                0.09,
-                [232, 162, 68, 255],
-            );
-            marking(
-                [(-1.54, -2.98), (1.54, -2.98), (1.54, 2.98), (-1.54, 2.98)],
-                0.11,
-                [33, 51, 67, 255],
-            );
-            for z in [-1.85f32, -0.05, 1.75] {
-                let turquoise = [61, 217, 199, 255];
+        if paving.is_some() {
+            paving::boost_pads(&mut road, track);
+        } else {
+            // Paint the boost arrows onto the racing surface, following its pitch and bank.
+            for pad in &track.boost_pads {
+                let props = &mut prop_chunks[chunk_of(pad.s)][usize::from(pad.lateral > 0.0)];
+                let mut marking = |shape: [(f32, f32); 4], height, color| {
+                    push_road_marking(props, track, pad.s, pad.lateral, shape, height, color);
+                };
                 marking(
-                    [(-1.12, z - 0.32), (-0.78, z - 0.32), (0.0, z + 0.30), (0.0, z + 0.66)],
-                    0.14,
-                    turquoise,
+                    [(-1.68, -3.15), (1.68, -3.15), (1.68, 3.15), (-1.68, 3.15)],
+                    0.09,
+                    [232, 162, 68, 255],
                 );
                 marking(
-                    [(0.0, z + 0.30), (0.78, z - 0.32), (1.12, z - 0.32), (0.0, z + 0.66)],
-                    0.14,
-                    turquoise,
+                    [(-1.54, -2.98), (1.54, -2.98), (1.54, 2.98), (-1.54, 2.98)],
+                    0.11,
+                    [33, 51, 67, 255],
                 );
+                for z in [-1.85f32, -0.05, 1.75] {
+                    let turquoise = [61, 217, 199, 255];
+                    marking(
+                        [(-1.12, z - 0.32), (-0.78, z - 0.32), (0.0, z + 0.30), (0.0, z + 0.66)],
+                        0.14,
+                        turquoise,
+                    );
+                    marking(
+                        [(0.0, z + 0.30), (0.78, z - 0.32), (1.12, z - 0.32), (0.0, z + 0.66)],
+                        0.14,
+                        turquoise,
+                    );
+                }
             }
         }
 
@@ -1984,7 +1975,7 @@ impl Renderer3D {
                             [x(i), x(i + 1)],
                             [z(j), z(j + 1)],
                             -0.24,
-                            [106, 139, 119, 255],
+                            [154, 147, 140, 255],
                         );
                     }
                 }
@@ -1995,9 +1986,13 @@ impl Renderer3D {
         }
 
         // Merge roadside props and buildings that share the palette into one draw per stretch.
-        let kit = reg.kit(&def.kit);
         let palette_tex = load_texture_file(&kit.dir.join(&kit.palette));
         let road_tex = load_texture_repeat(&kit.dir.join("road.png"));
+        if !GLES && !self.handheld_mode {
+            for texture in road_tex.iter().chain(paving.iter().map(|edge| &edge.texture)) {
+                unsafe { ffi::SetTextureFilter(texture.tex, ffi::TextureFilter::TEXTURE_FILTER_ANISOTROPIC_4X as i32) };
+            }
+        }
         let factor = if self.handheld_mode { 1 } else { 5 };
         let mut grouped = BTreeMap::<(bool, i32, i32), CpuMesh>::new();
         if let Some(kit_meshes) = self.building_cpu.get(&def.kit) {
@@ -2098,8 +2093,9 @@ impl Renderer3D {
             city_gp,
             road_mesh: road.upload(),
             road_tex,
+            paving,
             ground_mesh: ground.upload(),
-            ground_tex: None,
+            ground_tex: load_texture_repeat(&kit.dir.join("plaza.png")),
             shadows,
             props_chunks,
             building_chunks,
@@ -2262,6 +2258,11 @@ impl Renderer3D {
 
     /// Zero-allocation direct `rlgl` indexed mesh draw (skips raylib's heavy `DrawMesh` wrapper!).
     fn draw_raw(&mut self, mesh: ffi::Mesh, tris: usize, tex: Texture2D, tint: Color, model: M4) {
+        self.draw_range(mesh, 0..tris, tex, tint, model);
+    }
+
+    fn draw_range(&mut self, mesh: ffi::Mesh, range: std::ops::Range<usize>, tex: Texture2D, tint: Color, model: M4) {
+        let tris = range.len();
         if tris == 0 || mesh.vaoId == 0 {
             return;
         }
@@ -2287,9 +2288,9 @@ impl Renderer3D {
             }
             self.set_vec4(self.locs.col_diffuse, col);
             if !mesh.indices.is_null() {
-                ffi::rlDrawVertexArrayElements(0, (tris * 3) as i32, std::ptr::null());
+                ffi::rlDrawVertexArrayElements((range.start * 3) as i32, (tris * 3) as i32, std::ptr::null());
             } else {
-                ffi::rlDrawVertexArray(0, mesh.vertexCount);
+                ffi::rlDrawVertexArray((range.start * 3) as i32, (tris * 3) as i32);
             }
         }
         self.last_draws += 1;
@@ -2762,6 +2763,10 @@ impl Renderer3D {
             let ground = baked.ground_mesh.as_ref().map(|g| (g.mesh, g.tris));
             let ground_tex = baked.ground_tex.as_ref().map(|t| t.tex).unwrap_or(white);
             let road = baked.road_mesh.as_ref().map(|g| (g.mesh, g.tris));
+            let paving = baked
+                .paving
+                .as_ref()
+                .map(|edge| (edge.mesh.mesh, edge.visible(&sim.track, p.s), edge.texture.tex));
             let rtex = baked.road_tex.as_ref().map(|t| t.tex).unwrap_or(white);
             let pal = baked.palette_tex.as_ref().map(|t| t.tex).unwrap_or(white);
             let (streets, landmarks) = if self.handheld_mode {
@@ -2785,8 +2790,20 @@ impl Renderer3D {
             if let Some((m, t)) = ground {
                 self.draw_raw(m, t, ground_tex, rgb(0xFFFFFF), M4::IDENTITY);
             }
+            // Recover the thin paint and joints at grazing angles where
+            // mobile trilinear sampling otherwise averages across lanes.
+            let sharpen_road = paving.is_some() && (GLES || self.handheld_mode);
+            if sharpen_road {
+                self.set_f32(self.locs.mip_bias, -0.9);
+            }
             if let Some((m, t)) = road {
                 self.draw_raw(m, t, rtex, rgb(0xFFFFFF), M4::IDENTITY);
+            }
+            if let Some((mesh, range, texture)) = paving {
+                self.draw_range(mesh, range, texture, rgb(0xFFFFFF), M4::IDENTITY);
+            }
+            if sharpen_road {
+                self.set_f32(self.locs.mip_bias, 0.0);
             }
             for (m, t) in visible_props {
                 self.draw_raw(m, t, white, rgb(0xFFFFFF), M4::IDENTITY);

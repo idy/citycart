@@ -168,6 +168,17 @@ for kit_toml in sorted((ROOT / "assets" / "buildings").glob("*/kit.toml")):
     pal = kit_toml.parent / kspec["palette"]
     if not pal.is_file():
         fail(f"kit {kspec['id']} missing palette {pal.relative_to(ROOT)}")
+    if kspec["id"] == "modern_metro":
+        # The renderer addresses fixed pixel regions of these atlases.
+        for name, size in [("road.png", (1024, 1024)), ("paving.png", (512, 1024)), ("plaza.png", (256, 256))]:
+            path = kit_toml.parent / name
+            if not path.is_file():
+                fail(f"missing surface texture {path.relative_to(ROOT)}")
+                continue
+            with path.open("rb") as image:
+                header = image.read(24)
+            if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", header[16:]) != size:
+                fail(f"{path.relative_to(ROOT)} must be a {size[0]}x{size[1]} PNG")
     for b in kspec["blocks"]:
         glb = kit_toml.parent / b["glb"]
         if not glb.is_file():

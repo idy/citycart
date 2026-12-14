@@ -1,4 +1,4 @@
-"""Modern Metro building kit: 256x256 shared palette.png + road.png + block GLBs.
+"""Modern Metro building kit: shared palette, asphalt, paving and block GLBs.
 
 Usage: blender -b -P scripts/blender/build_metro_kit.py [-- <kit_dir>]
 
@@ -385,68 +385,236 @@ def write_png_rgba(path, arr_u8):
 
 
 def make_road(path):
-    """One 18 m repeat, including the drainage channels and painted kerb faces."""
-    size = 512
+    """One seamless 18 m repeat. Cross sections use 512 normalized texture units."""
+    size = 1024
     rng = np.random.default_rng(77)
-    x = np.arange(size)[None, :]
-    y = np.arange(size)[:, None]
+    units = (np.arange(size, dtype=np.float32) + 0.5) * (512.0 / size)
+    x, y = units[None, :], units[:, None]
+    edge = np.minimum(x, 512.0 - x)
 
     def texture(rows, columns):
-        # Bilinear interpolation with a wrapped top/bottom edge for tiled noise.
+        # Wrapping on both axes keeps the aggregate continuous at the lap join.
         sample = rng.uniform(-1, 1, (rows, columns))
-        px = np.arange(size) * columns / size
-        py = np.arange(size) * rows / size
+        px = units * (columns / 512)
+        py = units * (rows / 512)
         strips = np.array([np.interp(px, np.arange(columns), row, period=columns) for row in sample])
-        return np.array([np.interp(py, np.arange(rows), col, period=rows) for col in strips.T]).T
+        return np.array([np.interp(py, np.arange(rows), col, period=rows) for col in strips.T], np.float32).T
 
-    grain = rng.integers(-7, 8, (size, size))
-    aggregate = grain + 2.5 * texture(128, 128) + 3.5 * texture(23, 20)
-    asphalt = aggregate + 6.0 * texture(9, 11) + 4.5 * texture(6, 94)
-    # A pair of contact bands in each lane, plus loose rubber from crossing the centre line.
-    for cx, phase in ((148, 1.8), (363, 3.1)):
-        lane = x - cx - 8.0 * np.sin(math.tau * y / size + phase)
-        asphalt += 4.0 * np.exp(-(lane / 80) ** 2)
-        tire = np.abs(lane) - 22.0
-        asphalt -= 11.0 * np.exp(-(tire / 18.0) ** 2)
-        asphalt -= 4.0 * np.exp(-(tire / 5.0) ** 2)
-    for center, offset, slope in ((205, 151, -0.46), (265, 407, 0.55), (392, 258, 0.30)):
+    # Three scales of stone, with occasional reflective chips and a coarser
+    # binder. Mid-frequency variation still reads when mipmapped on handheld.
+    grains = rng.uniform(-1, 1, (size, size)).astype(np.float32)
+    stone = texture(310, 340)
+    flecks = np.clip((stone + grains * 0.65 - 0.68) * 2.2, 0, 1)
+    grit = 7 * grains + 8 * stone + 18 * flecks + 6 * texture(115, 130)
+    grain_wash = texture(18, 23)
+    asphalt = grit + 7 * texture(6, 10) + 6 * grain_wash + 4 * texture(8, 72)
+    drift = texture(7, 6)
+    # Rubber polishes the busy lines and stays patchier at the shoulders.
+    for cx, phase in ((149, 1.8), (363, 3.1)):
+        lane = x - cx - 6 * np.sin(math.tau * y / 512 + phase)
+        tire = np.abs(lane) - 22 + 3 * drift
+        asphalt -= (12 + 5 * grain_wash) * np.exp(-(tire / 17) ** 2)
+        asphalt += 4 * np.exp(-(lane / 14) ** 2)
+    skid = np.zeros_like(asphalt)
+    for center, offset, slope in ((103, 143, -0.30), (317, 392, 0.80), (414, 187, -0.32)):
         dz = y - offset
-        fade = np.maximum(0.0, 1.0 - (dz / 100.0) ** 2)
-        distance = np.abs(x - center - slope * dz - 0.0017 * dz**2) - 16.0
-        asphalt -= 12.0 * fade * np.exp(-(distance / 4.5) ** 2)
+        arc = x - center - slope * dz - 0.0018 * dz**2
+        tread = np.abs(arc) - 17
+        fade = np.maximum(0, 1 - (dz / 108) ** 2)
+        streaks = 0.64 + 0.36 * np.sin(tread * 4.5)
+        skid += (10 + 7 * streaks) * fade * np.exp(-(tread / 4.4) ** 2)
+    asphalt -= skid
 
-    edge = np.minimum(x, size - 1 - x)
-    asphalt -= 14.0 * np.exp(-np.maximum(edge - 38, 0) / 20)
-    rgb = np.array([61, 68, 78]) + asphalt[..., None]
-    paint = np.clip(0.98 + 0.03 * aggregate, 0.54, 1.0)
-    dash = ((y + 7) % 256 < 104) & (np.abs(x - 255.5) < 3.0)
-    shoulder = (edge >= 43) & (edge < 49)
-    for mask, pigment in ((dash, [199, 191, 167]), (shoulder, [225, 218, 197])):
-        coverage = (mask * paint)[..., None]
-        rgb = rgb * (1.0 - coverage) + coverage * pigment
+    # Narrow tar repairs fade before reaching the racing line. No transverse
+    # seam across the whole road that could be confused with a timing line.
+    asphalt -= 12 * np.exp(-np.maximum(edge - 38, 0) / 15)
+    for seam_x, start_y, slope in ((86, 308, 0.27), (454, 91, -0.46)):
+        dx = x - seam_x
+        seam = y - start_y - dx * slope + grain_wash * 4 + stone * 0.95
+        falloff = np.clip(1 - np.abs(dx / 66), 0, 1) * np.clip(1 - np.abs(seam / 52), 0, 1)
+        asphalt += falloff * (3 * np.sign(seam) - 24 * np.exp(-(seam / 1.1) ** 2))
+    rgb = np.array([64, 70, 79], np.float32) + asphalt[..., None]
+    # Paint is abraded irregularly along the edges and picked out by grit.
+    worn = 0.94 - 0.20 * grain_wash + 0.15 * grains + 0.21 * stone
+    wobble = stone * 0.40 + grains * 0.18
+    dash = np.maximum(np.abs(x - 256) - 3.25, np.abs((y + 83) % 256 - 128) - 52)
+    shoulder = np.abs(edge - 46) - 3
+    for distance, pigment in ((dash, [218, 208, 177]), (shoulder, [233, 228, 207])):
+        paint = np.clip(0.4 - distance + wobble, 0, 1) * np.clip(worn - skid * 0.015, 0.21, 1)
+        rgb += paint[..., None] * (np.array(pigment) - rgb)
 
-    # Two opposing kerbs share the same profile, but drains and scuffs are staggered.
-    for side, channel in enumerate((rgb[:, :41], rgb[:, -41:][:, ::-1])):
-        block = (6 * y // size) % 2
-        slab = np.where(block, [215, 206, 186], [196, 63, 46])
-        face = np.interp(np.arange(41), [0, 7, 11, 14, 30, 33, 36, 40],
-                         [0.57, 0.88, 1.07, 1.02, 0.96, 0.83, 0.62, 0.50])
-        seam = (6 * y) % size
-        groove = np.where(seam < 10, 0.61, np.where(seam < 18, 1.11, 1.0))
-        rib = np.where(y % 16 == 8, 0.89, 1.0)
-        channel[:] = slab[:, None, :] * (groove * rib * face)[..., None]
-        channel[:, 35:] = [42, 48, 56]
-        channel[:, 36:38] = [69, 73, 77]
-        channel[:, :8] = [48, 56, 66]
-        channel[:, 7:9] = [121, 119, 111]
-        offset = 148 + side * 161
-        channel[offset:offset + 37, :8] = [97, 102, 111]
-        for slot in range(offset + 2, offset + 35, 4):
-            channel[slot:slot + 2, 1:7] = [34, 38, 46]
-        channel += rng.integers(-5, 6, (size, 41, 1))
+    # Keep this cross-section aligned with the raised rumble strip in render3d.
+    # Each three-metre painted span comprises four ridged concrete ribs.
+    band = 40 * size // 512
+    u = units[:band][None, :]
+    span = y * (6.0 / 512)
+    rib = (span * 4) % 1.0
+    joints = np.minimum(span % 1, 1 - span % 1)
+    slab = np.where((span // 1) % 2 > 0, [219, 209, 188], [201, 64, 43])
+    face = np.interp(u, [0, 8, 9, 10, 12, 29, 31, 33, 35, 36, 40],
+                     [0.6, 0.6, 0.46, 0.86, 1.09, 1.0, 1.07, 0.90, 0.58, 0.79, 0.88])
+    groove = np.interp(rib, [0, 0.05, 0.105, 0.21, 0.91, 1],
+                       [0.62, 0.73, 1.15, 1.04, 0.99, 0.79])
+    fine = grit[:, :band]
+    wear = texture(48, 72)[:, :band] + 0.25 * grains[:, :band]
+    stroke = np.exp(-((u - 30 - 4 * drift[:, :band]) / 6) ** 2)
+    edge_loss = np.clip(0.72 - np.abs(u - 33) * 0.16, 0, 1)
+    chip = np.clip((wear + stroke * 0.28 + edge_loss - 0.82) * 1.6, 0, 0.88)
+    coating = slab[:, None, :] * (1 - chip[..., None]) + chip[..., None] * [126, 126, 121]
+    pigment = coating * (face * groove * (1 - 0.23 * stroke))[..., None] + fine[..., None] * 0.75
+    pigment[joints[:, 0] < 0.011] *= 0.45
+    gutter = np.interp(u, [0, 8, 9, 35, 36, 37, 39, 40], [49, 54, 22, 25, 74, 40, 51, 54])
+    filler = (gutter + fine * 0.6)[..., None] + [0, 5, 10]
+    rgb[:, :band] = np.where(((u > 9) & (u < 35))[..., None], pigment, filler)
     road = np.full((size, size, 4), 255, dtype=np.uint8)
     road[..., :3] = np.clip(rgb, 0, 255).astype(np.uint8)
+    # The last 80 columns sit beyond the asphalt UVs. Store the paint and
+    # boost-pad swatches here so all road markings use the same material.
+    chip = np.clip(0.40 * grains[:, -80:] + stone[:, -80:] - 0.38, 0, 1)
+    chalk = 228 + grit[:, -80:] * 1.1 - 16 * grain_wash[:, -80:] - 112 * chip
+    road[:, -80:, :3] = np.clip(chalk[..., None], 40, 255).astype(np.uint8)
+    make_pad(road[594:742, -80:], grit[594:742, -80:], chip[594:742])
+    # Leave a dark guard band so the chalk swatch does not bleed into the
+    # track at grazing angles when the GPU samples the smaller mip levels.
+    road[:, -80:-76] = road[:, -81:-80]
     write_png_rgba(path, road)
+    make_paving(os.path.join(os.path.dirname(path), "paving.png"), road)
+    make_plaza(os.path.join(os.path.dirname(path), "plaza.png"))
+
+
+def make_plaza(path):
+    """Staggered setts across the 14-metre ground tile behind the pavement."""
+    rng = np.random.default_rng(313)
+    y, x = np.mgrid[:256, :256]
+    row = y // 16
+    along = (x + 16 * (row % 2)) % 256
+    stone = rng.uniform(-17, 13, (16, 8))[row, along // 32]
+    seams = np.minimum(np.minimum(along % 32, 31 - along % 32), np.minimum(y % 16, 15 - y % 16))
+    value = 212 + stone + rng.normal(0, 6, x.shape)
+    value += np.interp(seams, [0, 1, 2], [-54, 11, 0])
+    value[(row % 8 == 0) | (row % 8 == 7)] -= 22
+    tile = np.full((256, 256, 4), 255, dtype=np.uint8)
+    tile[..., :3] = np.clip(value[..., None], 0, 255).astype(np.uint8)
+    # Untiled faces in this batch (quay and tree line) use a white texel.
+    tile[126:130, 126:130] = 255
+    write_png_rgba(path, tile)
+
+
+def make_pad(tile, grit, wear):
+    """A ribbed inlaid boost panel. V increases along the direction of travel."""
+    y, x = np.mgrid[:148, :80]
+    side = np.minimum(x, 79 - x)
+    end = np.minimum(y, 147 - y)
+    surface = np.empty((*side.shape, 3), dtype=np.float32)
+    surface[:] = [30, 45, 56]
+    surface[y % 6 < 2] += 12
+    frame = np.minimum(side, end)
+    surface[frame < 11] = [78, 92, 103]
+    surface[frame < 9] = [220, 147, 47]
+    surface[frame < 6] = [35, 39, 48]
+    for cy in [29, 71, 113]:
+        ridge = y - cy - (side - 12) * 0.57
+        arrow = (side >= 14) & (side <= 39)
+        surface[arrow & (ridge >= -6) & (ridge < 7)] = [24, 108, 115]
+        surface[arrow & (ridge >= -3) & (ridge < 5)] = [58, 223, 214]
+        surface[arrow & (ridge >= 3) & (ridge < 5)] = [208, 255, 231]
+    surface[(side >= 7) & (side < 10) & (y % 14 < 6) & (end > 11)] = [61, 66, 72]
+    for row in (11, 73, 136):
+        radius_sq = (side - 10) ** 2 + (y - row) ** 2
+        surface[radius_sq < 11] = [29, 36, 40]
+        surface[radius_sq < 5] = [212, 203, 175]
+    tile[..., :3] = np.clip(surface + (grit * 0.45 - 35 * wear)[..., None], 0, 255).astype(np.uint8)
+
+
+def make_paving(path, road):
+    """Cross-section atlas from the lane outwards. See render3d/paving.rs."""
+    height, width = 1024, 512
+    rng = np.random.default_rng(238)
+    y, x = np.mgrid[:height, :width]
+    grit = rng.normal(0, 4.7, (height, width))
+    # Low-contrast grain in the stone persists below the texture's first mip.
+    grain = rng.normal(0, 2.0, (height // 4, width // 4)).repeat(4, 0).repeat(4, 1)
+    color = np.zeros((height, width, 3), dtype=np.float32)
+    color[:] = [65, 68, 71]
+
+    # A slanted strip brings the paint up to the drainage channel. Its edge
+    # texels are duplicated so the mip chain stays dark at the asphalt seam.
+    color[:, :64] = road[:, 79:15:-1, :3]
+    color[:, 64:98] = [75, 78, 78]
+    color[:, 64:98] += np.interp(
+        np.arange(34), [0, 2, 4, 9, 20, 27, 33], [-35, 24, 4, 0, -5, -19, -45]
+    )[None, :, None]
+
+    # Kerb riser, bevel and cap share a continuous joint every 1.5 metres.
+    joint = y * 12 / height
+    variation = rng.uniform(-12, 11, 12)[joint.astype(int)]
+    stone = np.interp(
+        np.arange(98, 164), [98, 101, 117, 119, 122, 128, 130, 134, 155, 159, 162, 163],
+        [45, 95, 154, 151, 200, 210, 229, 198, 195, 179, 109, 80],
+    )
+    color[:, 98:164] = stone[None, :, None] + variation[:, 98:164, None] + [4, 1, -6]
+    phase = (joint % 1.0) * (height / 12)
+    cut = np.interp(phase, [0, 1.2, 2.7, 4.6, 80, 83.2, 85.34], [0.36, 0.45, 1.15, 1.0, 1.0, 0.66, 0.36])
+    color[:, 86:164] *= cut[:, 86:164, None]
+
+    # Warm granite pavers, laid in offset courses. Dark joints have a narrow
+    # sunward lip rather than a black outline around every stone.
+    for row in range(5):
+        start = 164 + row * 44
+        local = np.s_[:, start:start + 44]
+        along = ((y[local] + (32 if row % 2 else 0)) % height)
+        tile = rng.uniform(-9, 10, 16)[along // 64]
+        groove = np.interp(along % 64, [0, 1, 2, 3, 60, 62, 63], [0.53, 0.75, 1.12, 1, 1, 0.91, 0.60])
+        course = np.interp(np.arange(44), [0, 1, 3, 40, 42, 43], [0.58, 1.16, 1, 1, 0.87, 0.65])
+        tint = np.array([171, 160, 142]) - row * np.array([6, 5, 3])
+        color[local] = (tint + tile[..., None]) * (course * groove)[..., None]
+
+    # Broken amber guide blocks along the pavement, scuffed at slab joints.
+    guide = (x >= 209) & (x < 235)
+    ribs = np.interp((x % 6), [0, 1, 2, 3, 5], [0.71, 1.00, 1.12, 0.97, 0.8])
+    color[guide] = (ribs[guide, None] * [200, 149, 70]) * cut[guide, None]
+
+    # Framed drain covers, crossbars, bolt heads and a recessed throat.
+    for offset in (55, 558):
+        color[offset:offset + 86, 64:99] = [33, 40, 45]
+        color[offset + 2:offset + 84, 66:97] = [129, 132, 126]
+        color[offset + 4:offset + 82, 68:95] = [58, 66, 70]
+        for slot in range(offset + 9, offset + 79, 7):
+            color[slot:slot + 3, 70:94] = [21, 29, 36]
+            color[slot + 3:slot + 5, 70:94] = [129, 132, 129]
+        color[offset + 5:offset + 81, 81:83] = [105, 114, 113]
+        for row in (offset + 5, offset + 78):
+            for col in (69, 91):
+                color[row:row + 3, col:col + 2] = [194, 188, 168]
+        color[offset + 5:offset + 81, 98:108] = [35, 41, 44]
+        color[offset + 7:offset + 79, 108:110] = [146, 150, 147]
+
+    # Water shutoff lid set into the paving. The asymmetric position helps
+    # the eye follow the repeating slab course through the turn.
+    radius = np.hypot(x - 288, y - 332)
+    hatch = radius < 29
+    surface = np.interp(radius[hatch], [0, 19, 20, 23, 24, 26, 28], [80, 85, 62, 53, 119, 130, 41])
+    emboss = ((x[hatch] + y[hatch]) % 7 < 2) & (radius[hatch] < 18)
+    color[hatch] = (surface + emboss * 20)[:, None] + [0, 5, 8]
+
+    # Service apron uses the last quarter of the atlas. Weathered ivory lane
+    # edges and expansion joints distinguish the pit from the through lane.
+    lane = np.s_[:, 384:]
+    lane_x = x[lane] - 384
+    lane_y = y[lane]
+    rubber = np.exp(-((np.abs(lane_x - 65) - 21) / 7) ** 2)
+    panels = rng.uniform(-6, 5, 8)[lane_y // 128]
+    color[lane] = [60, 108, 113] + (panels - rubber * 14)[..., None]
+    color[lane][lane_y % 128 < 3] *= 0.63
+    color[lane][(lane_x >= 6) & (lane_x <= 9)] = [235, 214, 164]
+    color[lane][(lane_x > 112) & (lane_x < 117)] = [208, 215, 199]
+    color[lane][(lane_x >= 100) & (lane_x <= 112) & (lane_y % 256 < 6)] = [208, 215, 199]
+    color[lane][lane_x > 120] *= 0.59
+
+    color[:, 64:] += (grit + grain)[:, 64:, None]
+    atlas = np.full((height, width, 4), 255, dtype=np.uint8)
+    atlas[..., :3] = np.clip(color, 0, 255).astype(np.uint8)
+    write_png_rgba(path, atlas)
 
 
 # ----------------------------------------------------------------- geometry builder
