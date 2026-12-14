@@ -97,7 +97,7 @@ fn run_check_install() {
         assert!(p_lite.is_file(), "missing {}", p_lite.display());
     }
     for name in registry::DRIVER_MODELS {
-        for suffix in ["", "_bike", "_ai", "_bike_ai"] {
+        for suffix in ["", "_bike", "_ai", "_bike_ai", "_close", "_bike_close"] {
             let path = reg.root.join("vehicles/common").join(format!("{name}{suffix}.glb"));
             assert!(path.is_file(), "missing {}", path.display());
         }
@@ -137,10 +137,11 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
     app.screen_t = 5.0;
     app.focus_t = 5.0;
     match scene {
-        "drivers" => {
+        "drivers" | "portraits" => {
             app.screen = Screen::Garage;
             app.garage_tab = screens::DRIVER_TAB;
             app.garage_row = app.save.driver_index;
+            app.driver_closeup = scene == "portraits";
             app.orbit_yaw = 0.46;
         }
         "title" => {

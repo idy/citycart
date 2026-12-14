@@ -116,10 +116,15 @@ def build(level):
     box("Wing",(0,.846,.909),(1.427,.223,.071),paint,trim,(.069,0,0))
     if not ai:
         box("Lip",(0,.962,.929),(1.345,.025,.043),black)
-        body.append(L.torus("Steering",(0,-.18,.695),.207,.026,black,axis="Y",seg=16 if full else 10,mseg=4))
-        tube("Column",[(0,-.32,.53),(0,-.18,.695)],.034,steel)
-        box("SteeringSpoke",(0,-.18,.683),(.417,.045,.056),black)
-        box("Cluster",(0,-.183,.71),(.118,.052,.094),steel,trim)
+        # Flat upper rim keeps the driver's smile clear in the garage.
+        rim = L.torus("Steering",(0,-.205,.685),.18,.022,black,axis="Y",seg=16 if full else 10,mseg=4)
+        for vertex in rim.data.vertices:
+            if vertex.co.z > .685:
+                vertex.co.z = .685 + .62 * (vertex.co.z - .685)
+        body.append(rim)
+        tube("Column",[(0,-.32,.53),(0,-.205,.685)],.034,steel)
+        box("SteeringSpoke",(0,-.205,.681),(.417,.045,.056),black)
+        box("Cluster",(0,-.208,.705),(.118,.052,.094),steel,trim)
     L.join("Monocoque",body,root)
 
 

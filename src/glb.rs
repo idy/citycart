@@ -204,6 +204,16 @@ fn read_primitive(prim: &gltf::Primitive, bin: &[u8], xform: M4, bake_color: [u8
         colors: vec![bake_color; vcount],
         indices,
     };
+    // Driver gradients are baked per corner in linear space. The renderer
+    // stores material tints as sRGB bytes, so convert before combining them.
+    if let Some(colors) = reader.read_colors(0) {
+        for (dst, rgba) in out.colors.iter_mut().zip(colors.into_rgba_f32()) {
+            for channel in 0..3 {
+                dst[channel] = ((dst[channel] as u16 * linear_to_srgb_u8(rgba[channel]) as u16 + 127) / 255) as u8;
+            }
+            dst[3] = (dst[3] as f32 * rgba[3].clamp(0.0, 1.0)).round() as u8;
+        }
+    }
     for i in 0..vcount {
         let p = xform.transform_point(v3(positions_raw[i][0], positions_raw[i][1], positions_raw[i][2]));
         let n = xform.transform_dir(v3(normals_raw[i][0], normals_raw[i][1], normals_raw[i][2]));

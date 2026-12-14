@@ -14,6 +14,8 @@ const POSES: usize = 48;
 pub(super) struct Riders {
     seated: Vec<GpuMesh>,
     cycling: Vec<GpuMesh>,
+    close_seated: Vec<GpuMesh>,
+    close_cycling: Vec<GpuMesh>,
     pub pedals: GpuMesh,
 }
 
@@ -54,12 +56,19 @@ impl Riders {
         Ok(Self {
             seated: upload("")?,
             cycling: upload("_bike")?,
+            close_seated: upload("_close")?,
+            close_cycling: upload("_bike_close")?,
             pedals: poses.upload().ok_or("invalid crank mesh")?,
         })
     }
 
-    pub fn model(&self, id: usize, bicycle: bool) -> &GpuMesh {
-        let poses = if bicycle { &self.cycling } else { &self.seated };
+    pub fn model(&self, id: usize, bicycle: bool, close: bool) -> &GpuMesh {
+        let poses = match (bicycle, close) {
+            (false, false) => &self.seated,
+            (true, false) => &self.cycling,
+            (false, true) => &self.close_seated,
+            (true, true) => &self.close_cycling,
+        };
         &poses[id % poses.len()]
     }
 

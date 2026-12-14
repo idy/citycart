@@ -49,6 +49,7 @@ uniform float rimAmt;
 uniform float fogStart;
 uniform float fogEnd;
 uniform float panorama;
+uniform float portrait;
 uniform vec3 shadowMap;
 varying vec2 vUV;
 varying vec4 vCol;
@@ -82,6 +83,14 @@ void main() {
         vRim = vec3(0.0);
     }
     float dist = length(camPos - wPos);
+    // Soft key and cool fill for the driver's curved facial features.
+    // All materials and the eye reflections stay in a single vertex-lit draw.
+    if (portrait > 0.5) {
+        float key = max(dot(n, normalize(vec3(0.56, 0.72, 0.76))), 0.0);
+        float fill = max(dot(n, normalize(vec3(-0.82, 0.18, 0.54))), 0.0);
+        vLight = vec3(0.62,0.58,0.63) + vec3(0.485,0.46,0.425)*key
+               + vec3(0.14,0.18,0.23)*fill;
+    }
     vFog = smoothstep(fogStart, fogEnd, dist) * 0.84;
 }
 "#;
@@ -173,6 +182,7 @@ struct ShaderLocs {
     fog_end: i32,
     fog_col: i32,
     panorama: i32,
+    portrait: i32,
     shadow_height: i32,
     shadow_map: i32,
     alpha_scale: i32,
@@ -201,6 +211,7 @@ impl ShaderLocs {
             fog_end: loc("fogEnd"),
             fog_col: loc("fogCol"),
             panorama: loc("panorama"),
+            portrait: loc("portrait"),
             shadow_height: loc("shadowHeight"),
             shadow_map: loc("shadowMap"),
             alpha_scale: loc("alphaScale"),
@@ -2456,7 +2467,7 @@ impl Renderer3D {
         }
 
         if !fast_ai_lod && vehicle.has_rider() {
-            let driver = self.riders.model(driver_index, bike);
+            let driver = self.riders.model(driver_index, bike, showroom_shadow);
             let seat = world.mul(M4::translate(s_driver));
             let lean = if bike {
                 0.0
@@ -2465,7 +2476,13 @@ impl Renderer3D {
             };
             let tint = if is_ghost { rgb(0x7DD3FC) } else { rgb(0xFFFFFF) };
             self.set_f32(self.locs.rim_amt, 0.14);
+            if showroom_shadow {
+                self.set_f32(self.locs.portrait, 1.0);
+            }
             self.draw_raw(driver.mesh, driver.tris, white, tint, seat.mul(M4::rot_z(lean)));
+            if showroom_shadow {
+                self.set_f32(self.locs.portrait, 0.0);
+            }
             if bike {
                 self.draw_range(
                     self.riders.pedals.mesh,

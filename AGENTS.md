@@ -13,7 +13,7 @@ CityCart (`io.github.idy.citycart`) is a 3D PopKart-style arcade street drift ka
 ## Data-Driven Asset Registries
 
 All content is decoupled from core Rust code under `assets/`:
-- `assets/vehicles/<id>/` (`vehicle.toml`, `body.glb`, `body_lite.glb`, `body_ai.glb`) use +Z forward and Y=0 ground. Layout `kart` shows a rider. Layout `enclosed` hides it. Both have four Wheel_FL/FR/RL/RR pivots. Layout `bicycle` has exactly Wheel_F and Wheel_R, plus socket_driver, socket_handlebar, socket_crank and socket_fx. Check each pose in the hidden `drivers` scene with `CITYCART_VEHICLE=kart_base` or `ofo199` and `CITYCART_DRIVER=0..3`.
+- `assets/vehicles/<id>/` (`vehicle.toml`, `body.glb`, `body_lite.glb`, `body_ai.glb`) use +Z forward and Y=0 ground. Layout `kart` shows a rider. Layout `enclosed` hides it. Both have four Wheel_FL/FR/RL/RR pivots. Layout `bicycle` has exactly Wheel_F and Wheel_R, plus socket_driver, socket_handlebar, socket_crank and socket_fx. Check each pose in the hidden `portraits` and `drivers` scenes with `CITYCART_VEHICLE=kart_base` or `ofo199` and `CITYCART_DRIVER=0..3`.
 - `assets/parts/` (`parts.toml` + `<slot>/<id>/part.glb`): origin-aligned socket parts.
 - `assets/buildings/<kit>/` (`kit.toml` + `palette.png` + `*.glb`): shared 256×256 palette atlas statically batched per 40m track chunk.
 - `assets/tracks/<id>/track.toml`: 3D Catmull-Rom spline, Pit Lane, DRS zones, checkpoints, boost pads, and landmark anchors.

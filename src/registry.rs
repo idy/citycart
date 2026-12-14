@@ -5,7 +5,7 @@
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-pub const DRIVER_MODELS: [&str; crate::economy::DRIVER_COUNT] = ["driver", "pip", "momo", "bao"];
+pub const DRIVER_MODELS: [&str; crate::economy::DRIVER_COUNT] = ["blaze", "sprout", "aya", "rin"];
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct VehicleStats {

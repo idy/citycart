@@ -82,9 +82,9 @@ struct Driver {
 
 const DRIVERS: [Driver; DRIVER_COUNT] = [
     Driver {
-        name: "Citrus",
-        name_zh: "小橘",
-        accent: rgb(0xFFB243),
+        name: "Blaze",
+        name_zh: "焰",
+        accent: rgb(0xFFA645),
     },
     Driver {
         name: "Sprout",
@@ -92,13 +92,13 @@ const DRIVERS: [Driver; DRIVER_COUNT] = [
         accent: rgb(0x54E6B4),
     },
     Driver {
-        name: "Peach",
-        name_zh: "桃桃",
+        name: "Aya",
+        name_zh: "绫",
         accent: rgb(0xFFA4C8),
     },
     Driver {
-        name: "Bao",
-        name_zh: "阿宝",
+        name: "Rin",
+        name_zh: "凛",
         accent: rgb(0x76CFFF),
     },
 ];
@@ -182,6 +182,7 @@ pub struct App {
     pub garage_tab: usize, // 0=Upgrades, 1=Paint/Flame, 2=Dealer/Scrap, 3=Drivers
     pub garage_row: usize,
     pub garage_col: usize,
+    pub driver_closeup: bool,
     pub license_sel: usize,
     pub pause_sel: Option<usize>,
     pub result_sel: usize,
@@ -321,6 +322,7 @@ impl App {
             garage_tab: 0,
             garage_row: 0,
             garage_col: 0,
+            driver_closeup: true,
             license_sel: 0,
             pause_sel: None,
             result_sel: 0,
@@ -694,6 +696,11 @@ impl App {
         if c.pressed(Button::B) {
             self.audio.ui(Ui::Back);
             self.go_screen(Screen::Title);
+            return;
+        }
+        if self.garage_tab == DRIVER_TAB && c.pressed(Button::X) {
+            self.driver_closeup = !self.driver_closeup;
+            self.audio.ui(Ui::Move);
             return;
         }
         let test_drive = c.pressed(Button::Y) && self.garage_tab != 2;
@@ -1226,12 +1233,24 @@ impl App {
             Screen::Title => ShowCam::LOBBY,
             Screen::Garage if choosing_driver => {
                 let bike = self.reg.vehicle(&self.save.active_kart().vehicle_id).bicycle();
-                ShowCam {
-                    x: 0.74,
-                    y: 1.75,
-                    tgt_y: if bike { 1.04 } else { 0.79 },
-                    dist: 4.97,
-                    fov: 34.0,
+                if self.driver_closeup {
+                    // The saddle is higher than the bucket seat. Aim just over the
+                    // eyes to leave clearance for hair and headbands below the tabs.
+                    ShowCam {
+                        x: if bike { 0.30 } else { 0.265 },
+                        y: if bike { 2.12 } else { 1.72 },
+                        tgt_y: if bike { 1.67 } else { 1.11 },
+                        dist: if bike { 3.25 } else { 3.15 },
+                        fov: 23.0,
+                    }
+                } else {
+                    ShowCam {
+                        x: 0.74,
+                        y: 1.75,
+                        tgt_y: if bike { 1.04 } else { 0.79 },
+                        dist: 4.97,
+                        fov: 34.0,
+                    }
                 }
             }
             Screen::Garage => ShowCam::GARAGE,
@@ -1252,11 +1271,13 @@ impl App {
         } else {
             self.save.driver_index
         };
-        // Swing from front to three-quarter view so the face stays visible.
-        let yaw = if choosing_driver {
-            0.45 + self.orbit_yaw.sin() * 0.69
-        } else {
+        // The portrait arc keeps both eyes visible throughout the turn.
+        let yaw = if !choosing_driver {
             self.orbit_yaw
+        } else if self.driver_closeup {
+            0.20 + self.orbit_yaw.sin() * 0.26
+        } else {
+            0.45 + self.orbit_yaw.sin() * 0.69
         };
         self.r3d.draw_showroom_3d(
             &self.reg,
@@ -2159,12 +2180,8 @@ impl App {
                     true,
                     Align::Left,
                 );
-                let detail = if zh {
-                    ["橘猫", "薄荷双丸子", "粉耳兔", "大熊猫"]
-                } else {
-                    ["Tabby cat", "Mint buns", "Bunny", "Panda"]
-                };
-                ui::text(detail[i], px + 57.0, py + 33.0, 11.5, secondary, true, Align::Left);
+                let alias = if zh { driver.name } else { driver.name_zh };
+                ui::text(alias, px + 57.0, py + 33.0, 11.5, secondary, true, Align::Left);
                 if equipped {
                     ui::rrect(px + pw - 58.0, py + 18.0, 47.0, 21.0, 10.5, ui::INK);
                     ui::text(
@@ -2193,7 +2210,14 @@ impl App {
             arrow(x - 14.0, 459.0, -1.0, pal::GOLD);
             arrow(x + w + 14.0, 459.0, 1.0, pal::GOLD);
         }
+        let view_action = match (self.driver_closeup, zh) {
+            (true, true) => "全车",
+            (false, true) => "特写",
+            (true, false) => "Full view",
+            (false, false) => "Face",
+        };
         ui::hint_bar(&[
+            (c.label(Button::X), view_action),
             (c.label(Button::A), if zh { "选用" } else { "Select" }),
             (c.label(Button::Y), if zh { "试驾" } else { "Test" }),
             (c.label(Button::B), if zh { "返回" } else { "Back" }),
@@ -4083,53 +4107,68 @@ fn scaled(cx: f32, cy: f32, s: f32, f: impl FnOnce()) {
     unsafe { ffi::rlPopMatrix() };
 }
 
-/// Small roster badges echo the ears, buns and face markings on the 3D riders.
+/// Readable at 42 px: the same hair silhouettes and accessories as each racer.
 fn driver_portrait(index: usize, x: f32, y: f32, accent: Color) {
-    let dot = |dx: f32, dy: f32, r: f32, color| unsafe {
-        ffi::DrawCircleV(Vector2 { x: x + dx, y: y + dy }, r, color);
+    let pt = |dx: f32, dy: f32| Vector2 { x: x + dx, y: y + dy };
+    let dot = |dx, dy, r, color| unsafe { ffi::DrawCircleV(pt(dx, dy), r, color) };
+    let line = |x1, y1, x2, y2, width, color| unsafe { ffi::DrawLineEx(pt(x1, y1), pt(x2, y2), width, color) };
+    let lock = |dx, top, half, tip_x, tip_y, color| unsafe {
+        ffi::DrawTriangle(pt(dx - half, top), pt(tip_x, tip_y), pt(dx + half, top), color);
     };
-    dot(0.0, 0.0, 21.5, ui::INK);
-    dot(0.0, 0.0, 19.5, ui::darken(accent, 0.50));
-    for side in [-1.0, 1.0] {
-        match index {
-            0 => {
-                let dx = side * 9.0;
-                unsafe {
-                    ffi::DrawTriangle(
-                        Vector2 {
-                            x: x + dx + side * 3.0,
-                            y: y - 16.0,
-                        },
-                        Vector2 {
-                            x: x + dx - 5.0,
-                            y: y - 2.0,
-                        },
-                        Vector2 {
-                            x: x + dx + 5.0,
-                            y: y - 2.0,
-                        },
-                        accent,
-                    );
-                }
-            }
-            1 => dot(side * 11.0, -8.5, 5.8, accent),
-            2 => ui::rrect(x + side * 6.0 - 3.5, y - 17.5, 7.0, 17.0, 3.5, accent),
-            _ => dot(side * 10.5, -9.5, 5.8, ui::INK),
-        }
-    }
-    let face = [accent, rgb(0xFFE4C9), accent, pal::WHITE][index];
-    ui::rrect(x - 13.5, y - 8.5, 27.0, 21.5, 10.0, face);
+    let hair = [rgb(0xF87529), rgb(0x39C5A2), rgb(0xFA7FA4), rgb(0x233662)][index];
+    let suit = [rgb(0x18C0C8), pal::GOLD, rgb(0xB499FF), rgb(0xFF5355)][index];
+    let iris = [rgb(0x317ED9), rgb(0x3AA49C), rgb(0x9660CE), rgb(0xE59A28)][index];
+    dot(0.0, 0.0, 22.0, ui::INK);
+    dot(0.0, 0.0, 20.0, ui::lighten(accent, 0.60));
     if index == 1 {
-        for dx in [-8.0, 0.0, 8.0] {
-            dot(dx, -6.0, 5.3, accent);
+        for side in [-1.0, 1.0] {
+            dot(side * 12.5, -10.0, 6.0, hair);
+        }
+    } else if index == 2 {
+        ui::rrect(x + 10.0, y - 12.0, 8.0, 22.0, 4.0, ui::darken(hair, 0.14));
+    }
+    ui::rrect(x - 8.5, y + 10.0, 17.0, 8.0, 4.0, suit);
+    dot(0.0, -1.5, 15.5, hair);
+    ui::rrect(x - 12.5, y - 9.0, 25.0, 23.0, 11.0, rgb(0xFFDCBB));
+    match index {
+        0 => {
+            ui::rrect(x - 13.5, y - 9.0, 27.0, 7.0, 3.0, rgb(0x2358BB));
+            for dx in [-9.0, -3.0, 3.0, 9.0] {
+                lock(dx, -12.0, 5.0, dx - 5.0, -4.0, hair);
+            }
+            line(-5.0, -12.0, 6.0, -15.0, 2.4, pal::GOLD);
+        }
+        1 => {
+            for dx in [-8.0, 0.0, 8.0] {
+                dot(dx, -8.5, 6.0, hair);
+            }
+            line(-5.0, -19.0, 0.0, -15.0, 3.0, rgb(0x83BB37));
+            line(0.0, -15.0, 4.0, -19.0, 3.0, rgb(0xA5DC3E));
+            line(9.0, -9.0, 9.0, -2.0, 2.0, pal::GOLD);
+            line(5.5, -5.5, 12.5, -5.5, 2.0, pal::GOLD);
+        }
+        2 => {
+            lock(-4.0, -11.0, 10.0, -12.0, 2.0, hair);
+            lock(4.0, -11.0, 10.0, -9.0, -1.0, hair);
+            lock(10.0, -10.0, 6.0, 13.0, 2.0, hair);
+            dot(9.0, -8.0, 2.0, pal::WHITE);
+            dot(11.5, -4.5, 1.6, pal::WHITE);
+        }
+        _ => {
+            for dx in [-10.0, -4.0, 2.0, 8.0] {
+                lock(dx, -11.0, 6.0, dx + 4.0, if dx < 0.0 { -1.0 } else { 1.0 }, hair);
+            }
+            lock(-5.0, -13.0, 2.5, 2.0, -2.0, pal::CYAN);
         }
     }
     for side in [-1.0, 1.0] {
-        dot(side * 5.5, 2.0, if index == 3 { 4.0 } else { 2.2 }, ui::INK);
-        dot(side * 5.5 - 0.5, 1.4, 0.9, pal::WHITE);
-        dot(side * 9.0, 6.0, 1.7, rgb(0xFF8178));
+        let eye = side * 5.5;
+        dot(eye, 4.0, 2.8, ui::INK);
+        dot(eye, 5.0, 1.7, iris);
+        dot(eye - 0.7, 3.0, 0.95, pal::WHITE);
+        dot(side * 9.0, 7.5, 1.6, rgb(0xFF988C));
+        line(side * 2.0, 8.5, 0.0, 9.7, 1.1, rgb(0x963E47));
     }
-    dot(0.0, 6.0, 1.5, ui::INK);
 }
 
 /// A filled ◀ or ▶ with an ink rim.

@@ -420,7 +420,7 @@ fn enabled_by_default() -> bool {
     true
 }
 
-// An unavailable driver falls back to Citrus without discarding the garage.
+// An unavailable driver falls back to Blaze without discarding the garage.
 fn read_driver_index<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
     Ok(value.as_u64().filter(|&i| i < DRIVER_COUNT as u64).unwrap_or(0) as usize)

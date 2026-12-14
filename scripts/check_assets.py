@@ -160,15 +160,20 @@ for toml_path in sorted(veh_dir.glob("*/vehicle.toml")):
 if v_count < 2:
     fail(f"expected at least 2 seed vehicles, found {v_count}")
 
-# Both poses and a small rival mesh for each playable character.
-for driver in ("driver", "pip", "momo", "bao"):
+# Each pose has separate racing, rival and showroom detail levels.
+for driver in ("blaze", "sprout", "aya", "rin"):
     for pose in ("", "_bike"):
-        for lod, limit in (("", 1800), ("_ai", 340)):
+        for lod, limit in (("", 1800), ("_ai", 340), ("_close", 9800)):
             path = veh_dir / "common" / f"{driver}{pose}{lod}.glb"
             if not path.is_file():
                 fail(f"missing {path.relative_to(ROOT)}")
                 continue
-            count = parse_glb(path)["tris"]
+            driver_asset = parse_glb(path)
+            count = driver_asset["tris"]
+            for mesh in driver_asset["doc"]["meshes"]:
+                for part in mesh["primitives"]:
+                    if "COLOR_0" not in part["attributes"]:
+                        fail(f"{path.name} lost the baked racer colors")
             if not 0 < count <= limit:
                 fail(f"{path.name} has {count} triangles (limit {limit})")
 
