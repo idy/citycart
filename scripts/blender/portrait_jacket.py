@@ -1,8 +1,8 @@
 """Portrait jackets fitted to the four pilots on the original colour sheet.
 
-Jacket sections use sheet pixels (right, down, toward camera). The front
-panels sample the artwork at the corresponding points. The chest has a solid
-back panel to keep the zipper on the front. Sleeves wrap continuously.
+Jacket sections use sheet pixels (right, down, toward camera). Sleeves
+and scarf folds continue over the back. The main torso uses a solid back
+panel to keep the zipper on the front.
 """
 
 from math import cos, pi, sin, sqrt
@@ -46,14 +46,15 @@ def build_jacket(r, center_x, center_y, scale):
             reverse.append((0, i, i + 1))
             reverse.append((end, end + i + 1, end + i))
 
-        # Keep the silhouette welded. The sleeves carry their stripes all
-        # the way around. Fade the other returns from the exact edge pigment
-        # to the lining instead of projecting the zipper and chin on the back.
+        # Preserve one set of normals, UVs and lighting around each loop.
+        # Only the torso needs a solid back to exclude the front zipper.
         r.surface(label, xyz, front + reverse, shade, tex)
-        if label == "Sleeve":
+        if label != "Racing jacket":
             return
         mesh = r.parts[-1].data
-        lining = Vector(r.mat(shade).node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value[:3])
+        # Pick the rear fabric from the same dyed cloth as the front.
+        cloth = {"blaze": (300, 731), "sprout": (591, 739), "aya": (1033, 738), "rin": (1420, 730)}
+        lining = sample(*cloth[r.name], 3)
         colors = {}
         for i in range(mesh.polygons[len(front)].loop_start, len(mesh.loops)):
             mesh.uv_layers.active.data[i].uv = (-1.0, -1.0)
@@ -80,10 +81,37 @@ def build_jacket(r, center_x, center_y, scale):
                 # the final opaque colour row, without sampling the sky.
                 v = min(751.5, y)
                 if neck:
-                    v = max(v, 580 - abs(dx) * 0.23)
+                    u = center_x + dx * 0.35
+                    v = max(576, min(580, y))
+                elif label == "Sleeve" and r.name == "rin" and axis < cx:
+                    # Avoid the dark ink contour folded onto the shoulder.
+                    u = max(u, 1306 - 0.14 * (v - 684))
+                elif label == "Standing collar":
+                    # Source the flared shell from a clear strip of woven
+                    # fabric, away from the zipper teeth and painted sky.
+                    if r.name == "blaze":
+                        u = 323 + 3.5 * face
+                        v = 571 + (y - 563) * 0.43
+                    else:
+                        u = 1372 + 4 * face
+                        v = 589 + (y - 563) * 0.42
                 row.append((axis + dx, y, d + face * thick, u, v))
             rings.append(row)
         shell(label, rings, shade)
+        if label == "Standing collar":
+            # A horizontal woven edge follows the collar all the way
+            # around, leaving the side panels uninterrupted.
+            trim = []
+            for i in range(n):
+                for j in (1, 2):
+                    x, y, z, _, _ = rings[j][i]
+                    a = 2 * pi * i / n
+                    trim.append(point(x - 1.1 * cos(a), y, z + 1.1 * sin(a)))
+            # Keep the tape narrow, just beneath the top fold.
+            for i in range(0, 2 * n, 2):
+                trim[i + 1] = trim[i].lerp(trim[i + 1], 0.28)
+            faces = [(i, i + 1, (i + 3) % (2 * n), (i + 2) % (2 * n)) for i in range(0, 2 * n, 2)]
+            r.surface("Collar piping", trim, faces, suit)
 
     loft(
         "Neck",
@@ -182,6 +210,9 @@ def build_jacket(r, center_x, center_y, scale):
             if t == 0:
                 # Tuck the lining into the neck, preserving the V visible below the chin.
                 y = high + 4 + (590 - high) * sag
+            # On high-neck jackets the rear silk sits inside the stand.
+            if front < 0 and r.name in ("blaze", "rin"):
+                front *= 0.54
             depth = 2 + front * thick
             u = x - side**9 * 4
             # Upper corners of the pink and yellow scarves are adjacent to
@@ -191,6 +222,10 @@ def build_jacket(r, center_x, center_y, scale):
                 extent = 55 + min(30, (v - high) * 0.60)
                 u = center_x + max(-extent, min(extent, u - center_x))
             ring.append((x, y, depth, u, v))
+        # The whole loop carries the front folds, including the reverse
+        # side where the fabric rises over the nape.
+        for i in range(13, 24):
+            ring[i] = (*ring[i][:3], *ring[24 - i][3:])
         rings.append(ring)
     shell("Crossed scarf", rings, scarf)
 

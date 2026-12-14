@@ -128,8 +128,8 @@ class Portrait:
             y = -z / self.size
             edge = lerp(
                 [
-                    (16, 143),
-                    (37, 107),
+                    (-42, 143) if self.r.close else (16, 143),
+                    (0, 116) if self.r.close else (37, 107),
                     (53, 104),
                     (64, 96),
                     (74, 85),
@@ -255,23 +255,21 @@ class Portrait:
         return x + (x1 - x) * u, y
 
     def scalp(self):
-        # Shorter fringe over the eyebrows, full volume behind the temples.
-        n = 44
+        # Only the frontal arc samples the bangs and headband.
+        n, mid = 44, 7
         rows = []
         top = self.y0
         for j in range(13):
             row = []
-            for i in range(n):
-                a = tau * i / n
+            for i in range(-mid, mid + 1):
+                a = tau * (i % n) / n
                 front = max(0, min(1, (cos(a) - 0.31) / 0.39))
                 edge = 501 - 149 * front + 10 * cos(8 * a)
-                if cos(a) < 0:
-                    edge += 35 * -cos(a)
                 angle = 0.012 + (1.57 + (edge - 385) / 204) * j / 12
                 y = top + (sin(angle - pi / 2) + 1) * (376 - top)
                 w = self.radius * sin(angle) * (1 - 0.20 * max(0, (y - 351) / 121)) * (1 - 0.07 * sin(a) ** 2)
                 dx = w * sin(a)
-                depth = (157 if cos(a) > 0 else 172) * cos(a) * sin(angle) - 7
+                depth = 157 * cos(a) * sin(angle) - 7
                 # Separate rear locks take over the colour past the crown.
                 u = self.cx + dx * 0.967
                 v = max(top + 23, y)
@@ -283,59 +281,87 @@ class Portrait:
                     u = max(1335, min(1612, u))
                 row.append((self.cx + dx, y, depth, u, v))
             rows.append(row)
-        # Give the front and rear of the scalp their own UV islands.
-        # Wrap the side partings and nape in vertical sections. Each
-        # section gets a strip of crown paint, mirrored at its neighbour.
-        mid = 7
-        self.grid("Fringe roots", [row[-mid:] + row[: mid + 1] for row in rows], self.r.hair)
-        for i in range(mid, n - mid, 3):
-            panel = []
-            for j, row in enumerate(rows):
-                strip = []
-                for k in range(4):
-                    x, y, d, _, _ = row[(i + k) % n]
-                    u, v = self.swatch(1 - k / 3 if i % 2 else k / 3, j / 12)
-                    strip.append((x, y, d, u, v))
-                panel.append(strip)
-            self.grid("Nape", panel, self.r.hair)
+        self.grid("Fringe roots", rows, self.r.hair)
         self.hair_locks()
-        self.r.egg(self.r.shadow, self.vertex(self.cx, 428, -45), (0.255, 0.229, 0.236), 18, 10)
 
     def hair_locks(self):
-        # Concentric swept layers hide the seam between front and back.
-        for j in range(-5, 6):
-            a = j * 0.291
-            trim = abs(j) / 5
-            rings = []
-            for t, (az, r, h, w) in enumerate(
-                [
-                    (-0.10, 74, -152, 7),
-                    (-0.14, 134, -107, 36),
-                    (-0.10, 159, -61, 41),
-                    (-0.02, 171, -12, 40),
-                    (0.05, 163, 45, 36),
-                    (0.10, 142, 90, 21),
-                    (0.16, 116, 122, 0.32),
-                ]
-            ):
+        # Sweep the same sections from the crown to the ends. Adjacent
+        # locks meet along the whole dome, then separate below the ears.
+        count = 12
+        short = self.r.name in ("blaze", "rin")
+        start = 0.78 if short else 0.62
+        step = (tau - 2 * start) / count
+        levels = (0, 0.085, 0.17, 0.255, 0.34, 0.43, 0.52, 0.61, 0.70, 0.775, 0.845, 0.905, 0.965, 1)
+        for j in range(count):
+            mid = start + (j + 0.5) * step
+            side = abs(sin(mid))
+            wave = sin(j * 2.4 + 0.8)
+            taper = 1 if j in (0, count - 1) else 0.5 if j in (1, count - 2) else 0
+            rows = []
+            for t in levels:
                 row = []
-                for i in range(9):
-                    theta = tau * i / 9
-                    ang = a + az + (j % 2) * 0.063
-                    x = w * cos(theta)
-                    z = (r + (0.43 * w) * sin(theta)) * (1 - 0.153 * trim * trim)
-                    u, v = self.swatch(0.5 + 0.44 * cos(theta), min(1, (t + (j % 3) * 0.35) / 6.65))
-                    row.append(
-                        (
-                            self.cx + z * sin(ang) + x * cos(ang),
-                            self.cy + h - 19 * trim + 8 * (j % 2),
-                            -z * cos(ang) + x * sin(ang),
-                            u,
-                            v,
-                        )
-                    )
-                rings.append(row)
-            self.grid("Nape", rings, self.r.hair, loop=True, reverse=True)
+                split = max(0, (t - 0.775) / 0.225)
+                angle = 0.005 + 2.51 * t
+                for k in range(7):
+                    s = k / 6
+                    # The outer surface is round across the lock and
+                    # rolls back underneath at each end of the arc.
+                    dome = sin(s * pi)
+                    a = mid + (s - 0.5) * step * (1.014 - 0.99 * split**1.55)
+                    a += sin(a) * (-0.035 + 0.83 * t * t) + 0.12 * sin(t * pi) * sin(2 * a - 0.6)
+                    a += 0.075 * wave * split + 0.065 * sin(0.8 + 5 * t)
+                    y = 376 - (376 - self.y0) * max(cos(angle), 0)
+                    y += max(0, -cos(angle)) * (191 - 29 * side**4)
+                    y += split * (10 * wave - 31 * taper + 9)
+                    radial = sin(angle) if angle <= pi / 2 else 1 - 0.33 * ((angle - pi / 2) / 0.95) ** 1.65
+                    radius = self.radius * (1 - 0.065 * sin(a) ** 2) * radial
+                    temple = max(0, min(1, (cos(a) + 0.58) / 0.46))
+                    roll = 16 * dome - 5 + 6 * wave * dome
+                    if short:
+                        roll = roll * (1 - 0.9 * temple) - 23 * temple
+                    else:
+                        roll += 13 * temple
+                    radius += sin(t * pi) * roll
+                    radius += split * (4 + 6 * wave) - 2 * taper * split
+                    depth = -9 + cos(a) * radius
+                    x = self.cx + sin(a) * radius
+                    # Follow the grain of a single painted tress. Stagger
+                    # highlight heights without repeating a row of roots.
+                    v = t + (0.043 * wave - 0.055 * cos(mid)) * sin(pi * t)
+                    u = 0.10 + 0.8 * (s if j % 2 == 0 else 1 - s)
+                    tx, ty = self.swatch(u, v)
+                    row.append((x, y, depth, tx, ty))
+                rows.append(row)
+            self.grid("Nape", rows, self.r.hair)
+            underside = []
+            for row in rows[-6:]:
+                a, b, c = row[0], row[3], row[-1]
+                x, y, z, u, v = b
+                inset = min(1, ((a[0] - c[0]) ** 2 + (a[2] - c[2]) ** 2) ** 0.5 / 34)
+                underside.append(
+                    [a, (x - (x - self.cx) * 0.23 * inset, y - 8 * inset, z * (1 - 0.23 * inset), u, v), c]
+                )
+            self.grid("Lock underside", underside, self.r.hair, reverse=True)
+        # The underlayer only shows between tapered ends.
+        under = []
+        for y, width, deep in [
+            (291, 83, 92),
+            (357, 130, 139),
+            (419, 135, 146),
+            (463, 124, 142),
+            (484, 112, 112),
+            (502, 84, 74),
+            (512, 60, 46),
+        ]:
+            row = []
+            for i in range(17):
+                a = 1.34 + (tau - 2 * 1.34) * i / 16
+                drop = max(0, (y - 445) / 84)
+                h = y - drop * (38 * sin(a) ** 4 + 6 * cos(7 * a))
+                tx, ty = self.swatch(0.48 + 0.28 * cos(i * 2.3), min(1, 0.62 + (y - 290) / 610))
+                row.append((self.cx + width * sin(a), h, cos(a) * deep - 9, tx, ty))
+            under.append(row)
+        self.grid("Lock underside", under, self.r.hair)
 
     def hair_depth(self, x, y):
         middle = (self.y0 + 535) * 0.5
@@ -349,6 +375,10 @@ class Portrait:
         """
         rows = []
         keys = sorted(keys)
+        wing = turn and shade is None and self.r.name in ("blaze", "rin") and len(keys[0]) == 3
+        tip = max((keys[0], keys[-1]), key=lambda row: abs(row[0] - self.cx))
+        extent = abs(tip[0] - self.cx) if wing else 0
+        lateral = extent > self.radius * (0.83 if self.r.name == "blaze" else 0.96)
         for j, key in enumerate(keys):
             h, left, right = key[:3]
             if j:
@@ -360,13 +390,28 @@ class Portrait:
         for j, key in enumerate(rows):
             h, left, right = key[:3]
             face, reverse = [], []
-            radius = max(0.32, (right - left) * 0.5)
+            half_width = max(0.32, (right - left) * 0.5)
             for k in range(7):
+                radius = half_width
                 a = (k / 6 - 0.5) * pi
                 width = sin(a)
                 u = (left + right) * 0.5 + width * radius
                 x, y = (h, u) if turn else (u, h)
                 center = key[3] if len(key) > 3 else self.hair_depth(x, y)
+                if lateral:
+                    # Bend the ends around the temple. The flat projection
+                    # used at the front would stack every tip in one plane.
+                    reach = max(0, (abs(x - self.cx) - self.radius * 0.60) / (extent - self.radius * 0.60))
+                    target = -min(104, (extent - self.radius * 0.82) * 1.37) + 22 * sin(tip[1] * 0.043)
+                    if reach > 0:
+                        sweep = 0.73 * reach * reach * (3 - 2 * reach) + 0.27 * reach
+                        center = center * (1 - sweep) + (0.58 * target + 6) * sweep - 17 * reach**5
+                        # Give each feather a rising end instead of a flat
+                        # triangle in profile.
+                        radius *= 1 - 0.39 * reach**4
+                        y = (left + right) * 0.5 + width * radius + 5 * sin(pi * reach) - 4 * reach**3
+                    # Keep a rounded root around the temple before the swept tip.
+                    x += (1 if x > self.cx else -1) * (6 * sin(pi * reach) + 10 * reach**4)
                 volume = min(bulge, radius * 0.9) * max(0, cos(a))
                 cu = (left + right) * 0.5 + width * max(0.15, radius - 2.6)
                 tx, ty = (h, cu) if turn else (cu, h)
@@ -384,6 +429,29 @@ class Portrait:
                         ],
                         ty,
                     )[0] + width * (17 if ty < 630 else 8)
+                if wing and self.r.name == "rin" and extent > 165:
+                    tx, ty = self.swatch(0.5 + 0.38 * width, 0.19 + 0.76 * min(1, abs(h - self.cx) / extent))
+                if wing and self.r.name == "blaze" and extent > 140:
+                    # Sample within one feather on the concept sheet, even
+                    # where the projected tip crosses the sky in front view.
+                    along = max(0, min(1, (abs(h - self.cx) - 85) / (extent - 85)))
+                    if h > self.cx:
+                        tx, lower, upper = lerp(
+                            [
+                                (0, 149, 236, 279),
+                                (0.38, 111, 261, 296),
+                                (0.73, 80, 276, 299),
+                                (1, 58, 283, 294),
+                            ],
+                            along,
+                        )
+                        ty = lower + (upper - lower) * (0.5 + width * 0.42)
+                    elif along > 0.8:
+                        tx += 9 * (along - 0.8) / 0.2
+                        ty += 5 * along
+                if self.r.name == "blaze" and turn and len(key) > 3 and h < 191:
+                    tx = 212
+                    ty = 151 + width * 2.2
                 face.append((x, y, center + depth + volume, tx, ty))
                 reverse.append((x, y, center + depth - volume * 1.7, tx, ty))
             front.append(face)
@@ -410,6 +478,19 @@ class Portrait:
             "cobalt",
             True,
         )
+        # Continue the fabric under the swept temple locks.
+        for side in (-1, 1):
+            wrap = []
+            for h in (0, 0.12, 0.87, 1):
+                row = []
+                for i in range(10):
+                    t = i / 9
+                    a = 0.52 + t * 1.49
+                    r = 144 + 4 * sin(pi * h) - 24 * t**2.4 - 20 * t**6
+                    y = 309 + 46 * h + 43 * t
+                    row.append((self.cx + side * r * sin(a), y, 149 * cos(a), 232 + 14 * t, 315 + 31 * h))
+                wrap.append(row)
+            self.grid("Band return", wrap, "cobalt", reverse=side < 0)
         # Orange feathered layers sweep outwards from the part.
         self.lock(
             [
@@ -463,7 +544,7 @@ class Portrait:
         self.lock([(350, 357, 393), (391, 422, 447), (413, 444, 445)], 0, 10, turn=True)
         # Tapered cheek-side locks return behind each ear.
         self.lock(
-            [(285, 123, 147), (325, 86, 127), (371, 79, 113), (418, 82, 122), (458, 108, 136), (481, 131, 135)],
+            [(285, 123, 147), (325, 86, 127), (371, 79, 124), (418, 82, 129), (458, 108, 136), (481, 131, 135)],
             4,
             16,
         )
@@ -471,8 +552,8 @@ class Portrait:
             [
                 (275, 350, 357),
                 (312, 353, 391),
-                (352, 358, 400),
-                (412, 347, 377),
+                (352, 350, 400),
+                (412, 341, 377),
                 (446, 344, 369),
                 (478, 332, 333),
             ],
@@ -520,8 +601,9 @@ class Portrait:
         )
         self.lock(
             [
-                (170, 155, 156, 40),
-                (202, 141, 151, 40),
+                (170, 155, 156, -19),
+                (187, 146, 150, -4),
+                (202, 141, 151, 12),
                 (241, 142, 161, 49),
                 (266, 151, 195, 57),
                 (280, 160, 239, 62),
