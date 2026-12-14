@@ -5,6 +5,8 @@
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
+pub const DRIVER_MODELS: [&str; crate::economy::DRIVER_COUNT] = ["driver", "pip", "momo", "bao"];
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct VehicleStats {
     pub speed: u32,
@@ -23,8 +25,19 @@ pub struct VehiclePhysics {
     pub wall_keep: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WheelLayout {
+    #[default]
+    Kart,
+    Bicycle,
+    Enclosed,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct VehicleDef {
+    #[serde(default)]
+    pub layout: WheelLayout,
     pub id: String,
     pub name: String,
     pub name_zh: String,
@@ -49,6 +62,16 @@ pub struct VehicleDef {
     pub physics: VehiclePhysics,
     #[serde(skip)]
     pub dir: PathBuf,
+}
+
+impl VehicleDef {
+    pub fn has_rider(&self) -> bool {
+        self.layout != WheelLayout::Enclosed
+    }
+
+    pub fn bicycle(&self) -> bool {
+        self.layout == WheelLayout::Bicycle
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -291,9 +314,16 @@ mod tests {
     #[test]
     fn loads_seed_registries() {
         let reg = Registry::load().expect("load seed registries");
-        assert!(reg.vehicles.len() >= 2);
-        assert_eq!(reg.vehicles[0].id, "ofo199");
-        assert!(reg.vehicles.iter().any(|v| v.id == "tofu86"));
+        let layouts = [
+            ("kart_base", WheelLayout::Kart),
+            ("ofo199", WheelLayout::Bicycle),
+            ("tofu86", WheelLayout::Enclosed),
+        ];
+        for (id, layout) in layouts {
+            let v = reg.vehicles.iter().find(|v| v.id == id).expect("missing vehicle");
+            assert_eq!(v.layout, layout);
+            assert_eq!(v.has_rider(), id != "tofu86");
+        }
         assert_eq!(reg.parts.len(), 8);
         assert!(!reg.kits.is_empty());
         assert!(reg.tracks.len() >= 2);

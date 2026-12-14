@@ -7,8 +7,8 @@ blender -b -P scripts/blender/render_preview.py -- lineup <out.png> <a.glb> <b.g
 blender -b -P scripts/blender/render_preview.py -- sheet <out.png> <a.glb> <b.glb> ... --cols N
         (each GLB framed on its own, tiled into one --res image)
 
-Vehicles get the driver and parts mounted exactly like src/render3d.rs:
-driver at socket_driver - 0.14 up, parts at their socket, both scaled 0.78.
+Drivers use a seat-relative origin. The game separately animates cycling legs.
+Upgrades are mounted at their sockets with scale 0.78.
 """
 import argparse
 import math
@@ -158,9 +158,16 @@ if args.mode == "vehicle":
     sockets = {o.name: o.matrix_world.translation.copy() for o in objs if o.name.startswith("socket_")}
     allobjs = list(objs)
     if args.driver:
-        h, o2 = import_glb(args.driver)
-        h.location = sockets.get("socket_driver", Vector((0, 0, 0.8))) - Vector((0, 0, 0.14))
-        h.scale = (0.78, 0.78, 0.78)
+        import tomllib
+        with open(os.path.join(os.path.dirname(body_path), "vehicle.toml"), "rb") as vehicle:
+            layout = tomllib.load(vehicle).get("layout", "kart")
+    if args.driver and layout != "enclosed":
+        driver = args.driver
+        if layout == "bicycle" and not driver.endswith(("_bike.glb", "_bike_ai.glb")):
+            name, ext = os.path.splitext(driver)
+            driver = (name[:-3] + "_bike_ai" if name.endswith("_ai") else name + "_bike") + ext
+        h, o2 = import_glb(driver)
+        h.location = sockets["socket_driver"]
         allobjs += o2
     for spec in args.part:
         sock, path = spec.split("=", 1)

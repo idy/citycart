@@ -20,6 +20,7 @@ use std::ffi::CString;
 
 mod bridges;
 mod paving;
+mod riders;
 mod sunlight;
 
 const GLES: bool = cfg!(any(feature = "gizlet-os", target_os = "emscripten"));
@@ -323,7 +324,7 @@ impl FxTile {
 struct Exhaust {
     world: M4,
     road: M4,
-    sockets: [V3; 2],
+    sockets: [Option<V3>; 2],
     power: f32,
     phase: f32,
     tint: Color,
@@ -579,7 +580,7 @@ fn draw_exhaust(exhaust: Exhaust, view: FxView, time: f32) -> usize {
     if let Some((kind, age)) = exhaust.cue {
         quads += draw_boost_wake(exhaust.road, kind, age, tint);
     }
-    for socket in exhaust.sockets {
+    for socket in exhaust.sockets.into_iter().flatten() {
         let pos = exhaust.world.transform_point(socket);
         let tail = pos + back * length + lift * (0.11 + exhaust.power * 0.14);
         let glow = pos + back * 0.32;
@@ -632,7 +633,7 @@ pub struct Renderer3D {
     pub vehicles: HashMap<String, VehicleModel>,
     /// Handheld rival LOD (`ai_glb`), when a vehicle ships one.
     pub ai_vehicles: HashMap<String, VehicleModel>,
-    pub driver: Option<GpuMesh>,
+    riders: riders::Riders,
     pub parts: HashMap<String, GpuMesh>,
     building_cpu: HashMap<String, HashMap<String, CpuMesh>>,
     coin_mesh: GpuMesh,
@@ -1527,14 +1528,21 @@ impl Renderer3D {
         for v in &reg.vehicles {
             let glb_name = if handheld_mode { &v.lite_glb } else { &v.body_glb };
             let path = v.dir.join(glb_name);
-            let model = load_vehicle_glb(&path)?;
+            let model = load_vehicle_glb(&path, &[])?;
             vehicles.insert(v.id.clone(), model);
         }
+        let crew_dir = reg.root.join("vehicles/common");
+        let riders = riders::Riders::load(&crew_dir)?;
         let mut ai_vehicles = HashMap::new();
         if handheld_mode {
             for v in &reg.vehicles {
                 if let Some(ai) = &v.ai_glb {
-                    match load_vehicle_glb(&v.dir.join(ai)) {
+                    let crew = if v.has_rider() {
+                        riders::rivals(&crew_dir, v.bicycle())?
+                    } else {
+                        vec![CpuMesh::default()]
+                    };
+                    match load_vehicle_glb(&v.dir.join(ai), &crew) {
                         Ok(m) => {
                             ai_vehicles.insert(v.id.clone(), m);
                         }
@@ -1543,10 +1551,6 @@ impl Renderer3D {
                 }
             }
         }
-
-        let driver = load_static_cpu_glb(&reg.root.join("vehicles/common/driver.glb"))
-            .ok()
-            .and_then(|c| c.upload());
 
         let mut parts = HashMap::new();
         for p in &reg.parts {
@@ -1611,7 +1615,7 @@ impl Renderer3D {
             handheld_mode,
             vehicles,
             ai_vehicles,
-            driver,
+            riders,
             parts,
             building_cpu,
             coin_mesh: coin.unwrap_or_else(make_coin_mesh),
@@ -2302,6 +2306,8 @@ impl Renderer3D {
         &mut self,
         reg: &Registry,
         vehicle_id: &str,
+        driver_index: usize,
+        pedal_phase: f32,
         paint_hex: &str,
         upgrades: [u8; 4],
         clunker: bool,
@@ -2316,9 +2322,16 @@ impl Renderer3D {
     ) {
         let white = self.white_tex.tex;
 
+        let vehicle = reg.vehicle(vehicle_id);
+        let bike = vehicle.bicycle();
+        let fast_ai_lod = fast_ai_lod && self.ai_vehicles.contains_key(vehicle_id);
         // Race shadows share the tire and particle batch. The showroom can draw its own.
         if showroom_shadow {
-            let shadow_m = world.mul(M4::translate(v3(0.0, 0.02, 0.0)));
+            let shadow_m = world.mul(M4::translate(v3(0.0, 0.02, 0.0))).mul(M4::scale(v3(
+                if bike { 0.46 } else { 1.0 },
+                1.0,
+                1.0,
+            )));
             let sm = self.shadow_mesh.mesh;
             let st = self.shadow_mesh.tris;
             unsafe {
@@ -2368,7 +2381,11 @@ impl Renderer3D {
         let Some(vmodel) = vmodel else { return };
         let paint_mesh = vmodel.paint_mesh.as_ref().map(|g| (g.mesh, g.tris));
         let trim_mesh = vmodel.trim_mesh.as_ref().map(|g| (g.mesh, g.tris));
-        let ai_trim = vmodel.ai_merged_trim.as_ref().map(|g| (g.mesh, g.tris));
+        let ai_trim = vmodel
+            .ai_merged_trim
+            .get(driver_index)
+            .or_else(|| vmodel.ai_merged_trim.first())
+            .map(|g| (g.mesh, g.tris));
         let decals: Vec<(ffi::Mesh, usize, Texture2D)> = if fast_ai_lod || is_ghost {
             Vec::new()
         } else {
@@ -2411,7 +2428,7 @@ impl Renderer3D {
             self.draw_raw(mesh, tris, white, paint_col, world);
         }
         if fast_ai_lod {
-            // Handheld AI LOD: trim + all 4 wheels in 1 single draw call!
+            // Wheels, frame trim and any visible rider share a static mesh.
             if let Some((mesh, tris)) = ai_trim {
                 self.draw_raw(mesh, tris, white, rgb(0xFFFFFF), world);
             }
@@ -2438,26 +2455,30 @@ impl Renderer3D {
             }
         }
 
-        // Cute PopKart Driver sitting at socket_driver, leaning into drifts!
-        if !fast_ai_lod {
-            if let Some((dmesh, dtris)) = self.driver.as_ref().map(|d| (d.mesh, d.tris)) {
-                let lean = -(steer_visual * 0.25 + slip_angle * 0.30);
-                let dm = world
-                    .mul(M4::translate(s_driver - v3(0.0, 0.14, 0.0)))
-                    .mul(M4::rot_z(lean))
-                    .mul(M4::scale(v3(0.78, 0.78, 0.78)));
-                self.draw_raw(
-                    dmesh,
-                    dtris,
+        if !fast_ai_lod && vehicle.has_rider() {
+            let driver = self.riders.model(driver_index, bike);
+            let seat = world.mul(M4::translate(s_driver));
+            let lean = if bike {
+                0.0
+            } else {
+                -(steer_visual * 0.26 + slip_angle * 0.24)
+            };
+            let tint = if is_ghost { rgb(0x7DD3FC) } else { rgb(0xFFFFFF) };
+            self.set_f32(self.locs.rim_amt, 0.14);
+            self.draw_raw(driver.mesh, driver.tris, white, tint, seat.mul(M4::rot_z(lean)));
+            if bike {
+                self.draw_range(
+                    self.riders.pedals.mesh,
+                    self.riders.pedal_range(pedal_phase),
                     white,
-                    if is_ghost { rgb(0x7DD3FC) } else { rgb(0xFFFFFF) },
-                    dm,
+                    tint,
+                    seat,
                 );
             }
         }
 
         // Modular Upgrade Parts visible on sockets when upgraded (Lv2+)
-        if !is_ghost && !fast_ai_lod {
+        if !is_ghost && !fast_ai_lod && !bike {
             let slot_sockets = [
                 ("engine", upgrades[0], s_engine, false),
                 ("nitro", upgrades[2], s_exhaust, false),
@@ -2507,7 +2528,7 @@ impl Renderer3D {
             if let Some(model) = self.vehicles.get(&p.vehicle_id) {
                 for wheel in model.wheels.iter().filter(|w| !w.is_front) {
                     let track_pos = v3(wheel.pivot.x, 0.047, wheel.pivot.z);
-                    if track_pos.x >= 0.0 {
+                    if p.vehicle_def.bicycle() || track_pos.x >= 0.0 {
                         wheel_l = track_pos;
                     } else {
                         wheel_r = track_pos;
@@ -2531,12 +2552,14 @@ impl Renderer3D {
                         right,
                         alpha,
                     });
-                    self.skids.push_back(SkidMark {
-                        a: pr,
-                        b: wr,
-                        right,
-                        alpha,
-                    });
+                    if !p.vehicle_def.bicycle() {
+                        self.skids.push_back(SkidMark {
+                            a: pr,
+                            b: wr,
+                            right,
+                            alpha,
+                        });
+                    }
                 }
                 if distance_sq > 0.25 {
                     self.last_skid_l = Some(wl);
@@ -2606,7 +2629,7 @@ impl Renderer3D {
             fx_ribbon(
                 sk.a,
                 sk.b,
-                sk.right * 0.15,
+                sk.right * if p.vehicle_def.bicycle() { 0.071 } else { 0.15 },
                 FxTile::Rubber,
                 fx_alpha(rgb(0x161A23), sk.alpha),
             );
@@ -2898,7 +2921,11 @@ impl Renderer3D {
             }
             let road = road_pose(&sim.track, r);
             if r.style != AiStyle::Ghost {
-                shadows.push(road);
+                shadows.push(if r.vehicle_def.bicycle() {
+                    road.mul(M4::scale(v3(0.46, 1.0, 1.0)))
+                } else {
+                    road
+                });
             }
             let boost_cue = if ri == 0 { sim.boost_fx } else { None };
             let mut world = road.mul(M4::rot_z(r.roll));
@@ -2934,10 +2961,14 @@ impl Renderer3D {
                 exhausts.push(Exhaust {
                     world,
                     road,
-                    sockets: [
-                        exhaust_socket("socket_fx_l", v3(-0.32, 0.45, -0.98)),
-                        exhaust_socket("socket_fx_r", v3(0.32, 0.45, -0.98)),
-                    ],
+                    sockets: if r.vehicle_def.bicycle() {
+                        [Some(exhaust_socket("socket_fx", v3(0.0, 0.39, -1.08))), None]
+                    } else {
+                        [
+                            Some(exhaust_socket("socket_fx_l", v3(-0.32, 0.45, -0.98))),
+                            Some(exhaust_socket("socket_fx_r", v3(0.32, 0.45, -0.98))),
+                        ]
+                    },
                     power,
                     phase: ri as f32 * 1.47,
                     cue: boost_cue,
@@ -2952,6 +2983,8 @@ impl Renderer3D {
             self.draw_kart_instance(
                 reg,
                 &r.vehicle_id,
+                (sim.driver_index + if r.style == AiStyle::Ghost { 0 } else { ri }) % crate::economy::DRIVER_COUNT,
+                r.pedal_phase,
                 &r.paint_hex,
                 r.upgrade_levels,
                 r.clunker,
@@ -2986,13 +3019,14 @@ impl Renderer3D {
         kart: &KartInstance,
         orbit_yaw: f32,
         _time_s: f32,
-        cam: ShowCam,
+        mut cam: ShowCam,
         vp_x: i32,
         vp_y: i32,
         vp_w: i32,
         vp_h: i32,
         fb_w: i32,
         fb_h: i32,
+        driver_index: usize,
     ) {
         self.last_draws = 0;
         self.last_tris = 0;
@@ -3002,6 +3036,10 @@ impl Renderer3D {
             self.ensure_track_baked(reg, sh, &geom, false);
         }
 
+        if reg.vehicle(&kart.vehicle_id).bicycle() && cam.fov >= 38.0 {
+            cam.tgt_y += 0.37;
+            cam.dist += 0.80;
+        }
         let frame_right = cam.x < 0.0;
         let eye = v3(cam.x, cam.y, cam.dist);
         let tgt = v3(cam.x * 0.90, cam.tgt_y, 0.0);
@@ -3030,6 +3068,8 @@ impl Renderer3D {
         self.draw_kart_instance(
             reg,
             &kart.vehicle_id,
+            driver_index,
+            0.70,
             &kart.paint,
             [
                 kart.upgrades.engine,
@@ -3123,10 +3163,10 @@ impl ShowCam {
     };
     /// Garage: kart centred on the turntable.
     pub const GARAGE: ShowCam = ShowCam {
-        x: -0.12,
+        x: 0.23,
         y: 1.85,
-        tgt_y: 0.62,
-        dist: 5.6,
+        tgt_y: 0.66,
+        dist: 6.55,
         fov: 38.0,
     };
     /// Behind menu panels.

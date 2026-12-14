@@ -96,6 +96,12 @@ fn run_check_install() {
         let p_lite = v.dir.join(&v.lite_glb);
         assert!(p_lite.is_file(), "missing {}", p_lite.display());
     }
+    for name in registry::DRIVER_MODELS {
+        for suffix in ["", "_bike", "_ai", "_bike_ai"] {
+            let path = reg.root.join("vehicles/common").join(format!("{name}{suffix}.glb"));
+            assert!(path.is_file(), "missing {}", path.display());
+        }
+    }
     let save = SaveData::fresh(&reg);
     let mut sim = RaceSession::new(&reg, &save, RaceMode::TimeAttack, "shanghai_bund", None, None);
     sim.countdown_t = 0.0;
@@ -131,6 +137,12 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
     app.screen_t = 5.0;
     app.focus_t = 5.0;
     match scene {
+        "drivers" => {
+            app.screen = Screen::Garage;
+            app.garage_tab = screens::DRIVER_TAB;
+            app.garage_row = app.save.driver_index;
+            app.orbit_yaw = 0.46;
+        }
         "title" => {
             app.screen = Screen::Title;
             app.orbit_yaw = 0.58;
@@ -450,6 +462,19 @@ fn main() {
 
     let mut controls = Controls::new();
     let mut app = App::new(reg, save, audio, r3d);
+    if capture.is_some() {
+        if let Ok(vehicle) = std::env::var("CITYCART_VEHICLE") {
+            if let Some(def) = app.reg.vehicles.iter().find(|v| v.id == vehicle) {
+                *app.save.active_kart_mut() = crate::economy::KartInstance::new(app.save.active_uid, def);
+            }
+        }
+        if let Some(driver) = std::env::var("CITYCART_DRIVER")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            app.save.driver_index = driver.min(crate::economy::DRIVER_COUNT - 1);
+        }
+    }
     app.autopilot = std::env::var("CITYCART_AUTOPILOT").is_ok_and(|v| v == "1") || profile_frames.is_some();
 
     let mut frames_left = capture.as_ref().map(|_| setup_capture_scene(&mut app, &scene));

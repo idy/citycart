@@ -7,7 +7,8 @@
 
 use crate::audio::{AudioBank, EngineMix, Scene, Ui};
 use crate::economy::{
-    LicenseTier, RaceMode, SaveData, UpgradeSlot, FLAME_COST, FLAME_PALETTE, PAINT_COST, PAINT_PALETTE, UPGRADE_COSTS,
+    KartInstance, LicenseTier, RaceMode, SaveData, UpgradeSlot, DRIVER_COUNT, FLAME_COST, FLAME_PALETTE, PAINT_COST,
+    PAINT_PALETTE, UPGRADE_COSTS,
 };
 use crate::input::{Button, Controls};
 use crate::m3::{parse_hex_color, rgb, rgba, V3};
@@ -69,6 +70,38 @@ const STAMP_T: f32 = 0.95;
 const LOBBY_TILES: usize = 5;
 const PAUSE_ITEMS: usize = 8;
 const PAUSE_MUSIC: usize = 3;
+pub(crate) const DRIVER_TAB: usize = 3;
+const GARAGE_TABS: usize = 4;
+
+// This order is shared by the saved selection and both sets of rider poses.
+struct Driver {
+    name: &'static str,
+    name_zh: &'static str,
+    accent: Color,
+}
+
+const DRIVERS: [Driver; DRIVER_COUNT] = [
+    Driver {
+        name: "Citrus",
+        name_zh: "小橘",
+        accent: rgb(0xFFB243),
+    },
+    Driver {
+        name: "Sprout",
+        name_zh: "小芽",
+        accent: rgb(0x54E6B4),
+    },
+    Driver {
+        name: "Peach",
+        name_zh: "桃桃",
+        accent: rgb(0xFFA4C8),
+    },
+    Driver {
+        name: "Bao",
+        name_zh: "阿宝",
+        accent: rgb(0x76CFFF),
+    },
+];
 
 #[derive(Clone, Copy)]
 struct RacePulse {
@@ -146,7 +179,7 @@ pub struct App {
     pub title_sel: usize,
     pub mode_sel: usize,
     pub track_sel: usize,
-    pub garage_tab: usize, // 0=Upgrades, 1=Paint/Flame, 2=Dealer/Scrap
+    pub garage_tab: usize, // 0=Upgrades, 1=Paint/Flame, 2=Dealer/Scrap, 3=Drivers
     pub garage_row: usize,
     pub garage_col: usize,
     pub license_sel: usize,
@@ -612,20 +645,20 @@ impl App {
         match self.garage_tab {
             0 => 4,
             1 => 2,
+            DRIVER_TAB => DRIVER_COUNT,
             _ => self.reg.vehicles.len() + 1,
         }
     }
 
     fn update_garage(&mut self, c: &Controls) {
-        if c.pressed(Button::L1) {
-            self.garage_tab = (self.garage_tab + 2) % 3;
-            self.garage_row = 0;
-            self.garage_col = 0;
-            self.moved();
-        }
-        if c.pressed(Button::R1) {
-            self.garage_tab = (self.garage_tab + 1) % 3;
-            self.garage_row = 0;
+        if c.pressed(Button::L1) || c.pressed(Button::R1) {
+            let step = if c.pressed(Button::L1) { GARAGE_TABS - 1 } else { 1 };
+            self.garage_tab = (self.garage_tab + step) % GARAGE_TABS;
+            self.garage_row = if self.garage_tab == DRIVER_TAB {
+                self.save.driver_index
+            } else {
+                0
+            };
             self.garage_col = 0;
             self.moved();
         }
@@ -663,7 +696,17 @@ impl App {
             self.go_screen(Screen::Title);
             return;
         }
-        if c.pressed(Button::Y) && self.garage_tab != 2 {
+        let test_drive = c.pressed(Button::Y) && self.garage_tab != 2;
+        if self.garage_tab == DRIVER_TAB && (test_drive || c.pressed(Button::A)) {
+            self.save.driver_index = self.garage_row;
+            self.save.persist();
+            if !test_drive {
+                self.audio.ui(Ui::Ok);
+                self.focus_t = 0.0;
+                return;
+            }
+        }
+        if test_drive {
             // Test drive the current kart in the Drift Lab.
             self.audio.ui(Ui::Ok);
             self.go_race(RaceMode::DriftLab, "drift_lab", None, None);
@@ -742,10 +785,17 @@ impl App {
                 let shop_n = self.reg.vehicles.len();
                 if self.garage_row < shop_n {
                     let def = self.reg.vehicles[self.garage_row].clone();
+                    let owned = self.save.owned_free_vehicle(&def).is_some();
                     match self.save.buy_vehicle(&def) {
                         Ok(_) => {
                             self.audio.ui(Ui::Buy);
-                            self.notify(if zh {
+                            self.notify(if owned {
+                                if zh {
+                                    format!("已换上 {}", def.name_zh)
+                                } else {
+                                    format!("Selected {}", def.name)
+                                }
+                            } else if zh {
                                 format!("买下了 {}！", def.name_zh)
                             } else {
                                 format!("Bought {}!", def.name)
@@ -1164,6 +1214,7 @@ impl App {
 
     /// Renders the 3D viewport into explicit framebuffer rectangle `(vp_x, vp_y, vp_w, vp_h)`.
     pub fn render_3d(&mut self, vp_x: i32, vp_y: i32, vp_w: i32, vp_h: i32, fb_w: i32, fb_h: i32) {
+        let choosing_driver = self.screen == Screen::Garage && self.garage_tab == DRIVER_TAB;
         let cam = match self.screen {
             Screen::Race | Screen::Result => {
                 if let Some(sim) = &self.sim {
@@ -1173,14 +1224,44 @@ impl App {
                 return;
             }
             Screen::Title => ShowCam::LOBBY,
+            Screen::Garage if choosing_driver => {
+                let bike = self.reg.vehicle(&self.save.active_kart().vehicle_id).bicycle();
+                ShowCam {
+                    x: 0.74,
+                    y: 1.75,
+                    tgt_y: if bike { 1.04 } else { 0.79 },
+                    dist: 4.97,
+                    fov: 34.0,
+                }
+            }
             Screen::Garage => ShowCam::GARAGE,
             Screen::Modes | Screen::License => ShowCam::BACKDROP,
         };
-        let kart = self.save.active_kart().clone();
+        let active = self.save.active_kart();
+        // Keep closed cars selected for races. Only the driver close-up
+        // borrows an open kart so the player can see the character.
+        let stand_in;
+        let kart = if choosing_driver && !self.reg.vehicle(&active.vehicle_id).has_rider() {
+            stand_in = KartInstance::new(0, self.reg.vehicle("kart_base"));
+            &stand_in
+        } else {
+            active
+        };
+        let driver_index = if choosing_driver {
+            self.garage_row
+        } else {
+            self.save.driver_index
+        };
+        // Swing from front to three-quarter view so the face stays visible.
+        let yaw = if choosing_driver {
+            0.45 + self.orbit_yaw.sin() * 0.69
+        } else {
+            self.orbit_yaw
+        };
         self.r3d.draw_showroom_3d(
             &self.reg,
-            &kart,
-            self.orbit_yaw,
+            kart,
+            yaw,
             self.time_s,
             cam,
             vp_x,
@@ -1189,6 +1270,7 @@ impl App {
             vp_h,
             fb_w,
             fb_h,
+            driver_index,
         );
     }
 
@@ -1418,7 +1500,7 @@ impl App {
                 if zh {
                     format!("改装 {tune}/16 · {owned} 台车")
                 } else {
-                    format!("Tune {tune}/16 · {owned} karts")
+                    format!("Tune {tune}/16 · {owned} rides")
                 },
                 Icon::Wrench,
             ),
@@ -1531,7 +1613,7 @@ impl App {
 
         let mut hints = vec![(c.label(Button::A), if zh { "确认" } else { "OK" })];
         if self.save.garage.len() > 1 {
-            hints.push(("L1/R1", if zh { "换车" } else { "Kart" }));
+            hints.push(("L1/R1", if zh { "换车" } else { "Ride" }));
         }
         hints.push((c.label(Button::Select), "中/EN"));
         hints.push((c.label(Button::X), self.music_label()));
@@ -1840,12 +1922,12 @@ impl App {
         // Tabs strip.
         self.slide_in(0.0, 0.0, -50.0, || {
             let tabs = if zh {
-                ["改装", "涂装", "车行"]
+                ["改装", "涂装", "车行", "车手"]
             } else {
-                ["TUNE", "STYLE", "DEALER"]
+                ["TUNE", "STYLE", "DEALER", "DRIVERS"]
             };
             let widths: Vec<f32> = tabs.iter().map(|s| ui::measure(s, 13.0, true) + 22.0).collect();
-            let total: f32 = widths.iter().sum::<f32>() + 4.0 * 2.0 + 64.0;
+            let total: f32 = widths.iter().sum::<f32>() + 4.0 * (tabs.len() - 1) as f32 + 76.0;
             let (x, y) = (16.0, 12.0);
             ui::slant(x - 2.0, y - 2.0, total + 4.0, 34.0, ui::INK, ui::INK);
             ui::slant(x, y, total, 30.0, rgba(0x16234A, 0.97), rgba(0x16234A, 0.97));
@@ -1870,6 +1952,11 @@ impl App {
             ui::key_cap(c.label(Button::R1), tx + 4.0, y + 15.0, 1.0);
             self.top_right_coins();
         });
+
+        if self.garage_tab == DRIVER_TAB {
+            self.draw_garage_drivers(c);
+            return;
+        }
 
         // Kart selector.
         let owned = self.save.garage.len();
@@ -2018,6 +2105,99 @@ impl App {
         }
         hints.push((c.label(Button::B), if zh { "返回" } else { "Back" }));
         ui::hint_bar(&hints);
+    }
+
+    fn draw_garage_drivers(&self, c: &Controls) {
+        let zh = self.zh();
+        let active = self.reg.vehicle(&self.save.active_kart().vehicle_id);
+        let (x, w) = (433.0, 182.0);
+        self.slide_in(0.08, 230.0, 0.0, || {
+            ui::plate(x, 64.0, w, 32.0, Plate::dark(), self.time_s);
+            ui::text(
+                if zh { "选择车手" } else { "DRIVERS" },
+                x + 12.0,
+                71.0,
+                15.0,
+                pal::WHITE,
+                true,
+                Align::Left,
+            );
+            ui::text(
+                &format!("{:02} / {:02}", self.garage_row + 1, DRIVER_COUNT),
+                x + w - 12.0,
+                72.0,
+                13.0,
+                pal::GOLD,
+                true,
+                Align::Right,
+            );
+            for (i, driver) in DRIVERS.iter().enumerate() {
+                let selected = self.garage_row == i;
+                let equipped = self.save.driver_index == i;
+                let style = if selected {
+                    Plate::new(driver.accent)
+                } else {
+                    Plate::dark()
+                };
+                let (px, py, pw, ph) = ui::plate(
+                    x,
+                    115.0 + i as f32 * 76.0,
+                    w,
+                    58.0,
+                    style.focus(self.focus(selected)),
+                    self.time_s,
+                );
+                let ink = if selected { ui::INK } else { pal::WHITE };
+                let secondary = if selected { ui::INK } else { driver.accent };
+                driver_portrait(i, px + 30.0, py + ph * 0.5, driver.accent);
+                ui::text(
+                    if zh { driver.name_zh } else { driver.name },
+                    px + 57.0,
+                    py + 9.0,
+                    17.5,
+                    ink,
+                    true,
+                    Align::Left,
+                );
+                let detail = if zh {
+                    ["橘猫", "薄荷双丸子", "粉耳兔", "大熊猫"]
+                } else {
+                    ["Tabby cat", "Mint buns", "Bunny", "Panda"]
+                };
+                ui::text(detail[i], px + 57.0, py + 33.0, 11.5, secondary, true, Align::Left);
+                if equipped {
+                    ui::rrect(px + pw - 58.0, py + 18.0, 47.0, 21.0, 10.5, ui::INK);
+                    ui::text(
+                        if zh { "已选" } else { "SET" },
+                        px + pw - 34.5,
+                        py + 22.0,
+                        11.0,
+                        pal::EMERALD,
+                        true,
+                        Align::Center,
+                    );
+                }
+            }
+        });
+        let caption = match (active.has_rider(), zh) {
+            (false, true) => "封闭车不显示车手，使用极光预览",
+            (false, false) => "Closed cabin · Preview on Aurora",
+            (true, true) => &active.name_zh,
+            (true, false) => &active.name,
+        };
+        let w = ui::measure(caption, 12.0, true).max(116.0) + 20.0;
+        let x = 41.0;
+        ui::slant(x, 446.0, w, 26.0, ui::INK, ui::INK);
+        ui::text(caption, x + 0.5 * w, 452.0, 12.0, pal::WHITE, true, Align::Center);
+        if self.save.garage.len() > 1 {
+            arrow(x - 14.0, 459.0, -1.0, pal::GOLD);
+            arrow(x + w + 14.0, 459.0, 1.0, pal::GOLD);
+        }
+        ui::hint_bar(&[
+            (c.label(Button::A), if zh { "选用" } else { "Select" }),
+            (c.label(Button::Y), if zh { "试驾" } else { "Test" }),
+            (c.label(Button::B), if zh { "返回" } else { "Back" }),
+        ]);
     }
 
     fn draw_garage_tune(&self) {
@@ -2269,7 +2449,17 @@ impl App {
             if sel {
                 let kw = ui::key_cap("A", px + 12.0, py + 55.0, 1.0);
                 ui::text(
-                    if zh { "买一台新的" } else { "Buy a new one" },
+                    if self.save.owned_free_vehicle(vd).is_some() {
+                        if zh {
+                            "换上已有车辆"
+                        } else {
+                            "Select owned"
+                        }
+                    } else if zh {
+                        "买一台新的"
+                    } else {
+                        "Buy a new one"
+                    },
                     px + 18.0 + kw,
                     py + 48.0,
                     11.5,
@@ -3891,6 +4081,55 @@ fn scaled(cx: f32, cy: f32, s: f32, f: impl FnOnce()) {
     }
     f();
     unsafe { ffi::rlPopMatrix() };
+}
+
+/// Small roster badges echo the ears, buns and face markings on the 3D riders.
+fn driver_portrait(index: usize, x: f32, y: f32, accent: Color) {
+    let dot = |dx: f32, dy: f32, r: f32, color| unsafe {
+        ffi::DrawCircleV(Vector2 { x: x + dx, y: y + dy }, r, color);
+    };
+    dot(0.0, 0.0, 21.5, ui::INK);
+    dot(0.0, 0.0, 19.5, ui::darken(accent, 0.50));
+    for side in [-1.0, 1.0] {
+        match index {
+            0 => {
+                let dx = side * 9.0;
+                unsafe {
+                    ffi::DrawTriangle(
+                        Vector2 {
+                            x: x + dx + side * 3.0,
+                            y: y - 16.0,
+                        },
+                        Vector2 {
+                            x: x + dx - 5.0,
+                            y: y - 2.0,
+                        },
+                        Vector2 {
+                            x: x + dx + 5.0,
+                            y: y - 2.0,
+                        },
+                        accent,
+                    );
+                }
+            }
+            1 => dot(side * 11.0, -8.5, 5.8, accent),
+            2 => ui::rrect(x + side * 6.0 - 3.5, y - 17.5, 7.0, 17.0, 3.5, accent),
+            _ => dot(side * 10.5, -9.5, 5.8, ui::INK),
+        }
+    }
+    let face = [accent, rgb(0xFFE4C9), accent, pal::WHITE][index];
+    ui::rrect(x - 13.5, y - 8.5, 27.0, 21.5, 10.0, face);
+    if index == 1 {
+        for dx in [-8.0, 0.0, 8.0] {
+            dot(dx, -6.0, 5.3, accent);
+        }
+    }
+    for side in [-1.0, 1.0] {
+        dot(side * 5.5, 2.0, if index == 3 { 4.0 } else { 2.2 }, ui::INK);
+        dot(side * 5.5 - 0.5, 1.4, 0.9, pal::WHITE);
+        dot(side * 9.0, 6.0, 1.7, rgb(0xFF8178));
+    }
+    dot(0.0, 6.0, 1.5, ui::INK);
 }
 
 /// A filled ◀ or ▶ with an ink rim.

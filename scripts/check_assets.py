@@ -90,15 +90,34 @@ def vehicle_layout(doc):
     return world, min_y
 
 
-def check_vehicle_layout(vid, key, world, min_y, ref=None):
-    w = {k: world.get(k) for k in ("Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR")}
-    if any(v is None for v in w.values()):
+def check_vehicle_layout(vid, key, world, min_y, nodes, layout, ref=None):
+    bike = layout == "bicycle"
+    wheels = ["Wheel_F", "Wheel_R"] if bike else ["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]
+    if sorted(n for n in nodes if n.startswith("Wheel_")) != wheels:
+        fail(f"vehicle {vid} ({key}) expected exactly {wheels}")
+    sockets = ("driver", "crank", "handlebar", "fx") if bike else ("engine", "exhaust", "wing", "driver", "fx_l", "fx_r")
+    missing = (set(wheels) | {"socket_" + name for name in sockets}) - world.keys()
+    if missing:
+        fail(f"vehicle {vid} ({key}) missing nodes {sorted(missing)}")
         return
-    if not min(w["Wheel_FL"][2], w["Wheel_FR"][2]) > max(w["Wheel_RL"][2], w["Wheel_RR"][2]):
-        fail(f"vehicle {vid} ({key}) front wheels are not ahead (+Z) of the rear wheels")
-    for l, r in (("Wheel_FL", "Wheel_FR"), ("Wheel_RL", "Wheel_RR")):
-        if abs(w[l][0] + w[r][0]) > 0.02 or abs(w[l][1] - w[r][1]) > 0.02 or abs(w[l][2] - w[r][2]) > 0.02:
-            fail(f"vehicle {vid} ({key}) {l}/{r} are not mirrored across X")
+    if bike:
+        front, rear = world["Wheel_F"], world["Wheel_R"]
+        if front[2] <= rear[2] or max(abs(front[0]), abs(rear[0])) > 0.005:
+            fail(f"vehicle {vid} ({key}) bicycle wheels must be in line, front ahead")
+        # Wheel spin, crank animation and hand positions use this rig.
+        seat = world["socket_driver"]
+        for name, target in (("socket_crank", [0, -.535, .25]), ("socket_handlebar", [0, .30, .65])):
+            if any(abs(p - s - t) > .01 for p, s, t in zip(world[name], seat, target)):
+                fail(f"vehicle {vid} ({key}) rider cannot reach {name}")
+        if any(abs(w[1] - .41) > .01 for w in (front, rear)):
+            fail(f"vehicle {vid} ({key}) bicycle wheel radius mismatch")
+    else:
+        if min(world[n][2] for n in wheels[:2]) <= max(world[n][2] for n in wheels[2:]):
+            fail(f"vehicle {vid} ({key}) front wheels are not ahead (+Z) of the rear wheels")
+        for left, right in (wheels[:2], wheels[2:]):
+            a, b = world[left], world[right]
+            if abs(a[0] + b[0]) > 0.02 or abs(a[1] - b[1]) > 0.02 or abs(a[2] - b[2]) > 0.02:
+                fail(f"vehicle {vid} ({key}) {left}/{right} are not mirrored across X")
     if not -0.03 <= min_y <= 0.05:
         fail(f"vehicle {vid} ({key}) lowest point y={min_y:.3f} is not on the ground (Y=0)")
     if ref is not None:
@@ -116,6 +135,9 @@ for toml_path in sorted(veh_dir.glob("*/vehicle.toml")):
     v_count += 1
     spec = tomllib.loads(toml_path.read_text(encoding="utf-8"))
     vid = spec["id"]
+    layout = spec.get("layout", "kart")
+    if layout not in ("bicycle", "kart", "enclosed"):
+        fail(f"vehicle {vid}: invalid layout {layout}")
     ref_layout = None
     # ai_glb (handheld AI-kart LOD) is optional; when present it must match body_glb's layout too
     for key, limit in [("body_glb", 12000), ("lite_glb", 6500), ("ai_glb", 1800)]:
@@ -127,12 +149,9 @@ for toml_path in sorted(veh_dir.glob("*/vehicle.toml")):
             continue
         info = parse_glb(glb)
         world, min_y = vehicle_layout(info["doc"])
-        check_vehicle_layout(vid, key, world, min_y, ref_layout)
+        check_vehicle_layout(vid, key, world, min_y, info["nodes"], layout, ref_layout)
         if key == "body_glb":
             ref_layout = world
-        for req_node in ("Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR", "socket_engine", "socket_exhaust", "socket_wing", "socket_driver"):
-            if req_node not in info["nodes"]:
-                fail(f"vehicle {vid} ({key}) missing node {req_node}")
         if "Mat_PaintPrimary" not in info["materials"]:
             fail(f"vehicle {vid} ({key}) missing material Mat_PaintPrimary")
         if info["tris"] > limit:
@@ -141,13 +160,17 @@ for toml_path in sorted(veh_dir.glob("*/vehicle.toml")):
 if v_count < 2:
     fail(f"expected at least 2 seed vehicles, found {v_count}")
 
-# Driver
-driver_glb = veh_dir / "common" / "driver.glb"
-if not driver_glb.is_file():
-    fail("missing assets/vehicles/common/driver.glb")
-else:
-    d_info = parse_glb(driver_glb)
-    print(f"OK driver   common  : {d_info['tris']:5d} tris, {d_info['bytes']/1024:6.1f} KB")
+# Both poses and a small rival mesh for each playable character.
+for driver in ("driver", "pip", "momo", "bao"):
+    for pose in ("", "_bike"):
+        for lod, limit in (("", 1800), ("_ai", 340)):
+            path = veh_dir / "common" / f"{driver}{pose}{lod}.glb"
+            if not path.is_file():
+                fail(f"missing {path.relative_to(ROOT)}")
+                continue
+            count = parse_glb(path)["tris"]
+            if not 0 < count <= limit:
+                fail(f"{path.name} has {count} triangles (limit {limit})")
 
 # 2. Parts registry
 parts_toml = ROOT / "assets" / "parts" / "parts.toml"

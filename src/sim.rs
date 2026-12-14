@@ -265,6 +265,7 @@ pub struct Racer {
     pub visual_yaw: f32, // heading + slip angle
     pub speed: f32,      // signed forward speed along heading
     pub wheel_spin: f32,
+    pub pedal_phase: f32,
     pub steer_smooth: f32,
     pub steer_visual: f32,
     pub roll: f32,
@@ -368,6 +369,7 @@ impl Racer {
             visual_yaw: heading,
             speed: 0.0,
             wheel_spin: 0.0,
+            pedal_phase: 0.0,
             steer_smooth: 0.0,
             steer_visual: 0.0,
             roll: 0.0,
@@ -580,7 +582,13 @@ impl Racer {
         self.visual_yaw = wrap_angle(self.heading + self.slip_angle);
         let wheel_angle = -self.steer_smooth * (0.49 - 0.16 * high_speed);
         self.steer_visual += (wheel_angle - self.steer_visual) * (SIM_DT * 16.0);
-        let target_roll = -(self.steer_smooth * 0.07 - self.slip_angle * 0.16);
+        // A bike banks into the turn, while a four-wheel body rolls out.
+        // Use the path curvature so countersteering does not flip the rider.
+        let target_roll = if self.vehicle_def.bicycle() {
+            (-yaw_rate * self.speed * 0.016).atan().clamp(-0.57, 0.57)
+        } else {
+            -(self.steer_smooth * 0.07 - self.slip_angle * 0.16)
+        };
         self.roll += (target_roll - self.roll) * (SIM_DT * 10.0);
     }
 
@@ -793,6 +801,7 @@ pub struct TourState {
 }
 
 pub struct RaceSession {
+    pub driver_index: usize,
     pub mode: RaceMode,
     pub track_def: TrackDef,
     pub track: TrackGeom,
@@ -963,6 +972,7 @@ impl RaceSession {
             class,
             total_laps,
             racers,
+            driver_index: save.driver_index,
             coin_taken,
             particles: Vec::with_capacity(128),
             sfx_queue: VecDeque::new(),
@@ -1342,15 +1352,28 @@ impl RaceSession {
                 let b = &mut right[0];
                 let delta = b.pos - a.pos;
                 let dist_sq = delta.x * delta.x + delta.z * delta.z;
-                const WIDTH: f32 = 1.65;
-                if dist_sq >= WIDTH * WIDTH || delta.y.abs() > 1.0 {
+                if dist_sq >= 1.65 * 1.65 || delta.y.abs() > 1.0 {
                     continue;
                 }
                 let dist = dist_sq.sqrt();
                 let normal = if dist > 1e-3 { v3(delta.x / dist, 0.0, delta.z / dist) } else {
                     v3(a.heading.cos(), 0.0, -a.heading.sin())
                 };
-                let push = normal * ((WIDTH - dist) * 0.5);
+                // Give a bike a narrow side profile while retaining its
+                // wheelbase in nose-to-tail contact.
+                let radius = |r: &Racer| {
+                    if r.vehicle_def.bicycle() {
+                        let along = r.visual_yaw.sin() * normal.x + r.visual_yaw.cos() * normal.z;
+                        0.35 + 0.475 * along.abs()
+                    } else {
+                        0.825
+                    }
+                };
+                let reach = radius(a) + radius(b);
+                if dist >= reach {
+                    continue;
+                }
+                let push = normal * ((reach - dist) * 0.5);
                 a.pos = a.pos - push;
                 b.pos = b.pos + push;
                 let closing = (a.vel - b.vel).dot(normal).max(0.0);
@@ -1682,7 +1705,16 @@ impl RaceSession {
         let fwd = v3(self.racers[idx].heading.sin(), 0.0, self.racers[idx].heading.cos());
         self.racers[idx].vel = fwd * self.racers[idx].speed;
         self.racers[idx].pos = self.racers[idx].pos + self.racers[idx].vel * SIM_DT;
-        self.racers[idx].wheel_spin += self.racers[idx].speed * SIM_DT * 2.4;
+        let rider = &mut self.racers[idx];
+        let bicycle = rider.vehicle_def.bicycle();
+        let radians_per_metre = if bicycle { 1.0 / 0.41 } else { 2.4 };
+        rider.wheel_spin += rider.speed * SIM_DT * radians_per_metre;
+        if bicycle && inp.throttle && rider.speed > 0.0 {
+            // Freewheel off throttle. Gearing limits cadence at arcade speeds.
+            let cadence = (rider.speed * 0.055).min(1.55) + if boost_mult > 1.05 { 0.58 } else { 0.0 };
+            rider.pedal_phase =
+                (rider.pedal_phase + cadence * std::f32::consts::TAU * SIM_DT).rem_euclid(std::f32::consts::TAU);
+        }
 
         if let Some(arena) = self.track.arena {
             self.update_arena_surface(idx, inp, arena);
@@ -1700,10 +1732,11 @@ impl RaceSession {
             let interval = if is_player { 6 } else { 13 };
             if slip > 0.12 && kart.speed > 14.0 && (self.tick as usize + idx) % interval == 0 {
                 let wheel_width = kart.vehicle_def.physics.track_width * 0.45;
-                let rear_axle = kart.vehicle_def.physics.wheelbase * 0.46;
+                let rear_axle = kart.vehicle_def.physics.wheelbase * if bicycle { 0.5 } else { 0.46 };
                 let wake = kart.vel * 0.19 + back * 2.4;
                 let lateral = right * (kart.slip_angle * 4.8);
-                for side in [-1.0, 1.0] {
+                let contacts: &[f32] = if bicycle { &[0.0] } else { &[-1.0, 1.0] };
+                for &side in contacts {
                     self.particles.push(Particle {
                         pos: ppos + back * rear_axle + right * (side * wheel_width) + v3(0.0, 0.12, 0.0),
                         vel: wake + lateral + right * (side * 0.65) + v3(0.0, 0.55, 0.0),
@@ -1798,9 +1831,13 @@ impl RaceSession {
         }
 
         // Boost Pads check
-        if self.racers[idx].pad_boost_t <= 0.1 && self.track.boost_pads.iter().any(|pad| {
-            (seg.s - pad.s).abs() < 4.5 && (lat - pad.lateral).abs() < 2.8
-        }) {
+        if self.racers[idx].pad_boost_t <= 0.1
+            && self
+                .track
+                .boost_pads
+                .iter()
+                .any(|pad| (seg.s - pad.s).abs() < 4.5 && (lat - pad.lateral).abs() < 2.8)
+        {
             self.racers[idx].pad_boost_t = 0.85;
             self.racers[idx].add_nitro(0.22);
             if is_player {
@@ -2381,6 +2418,36 @@ pub fn format_time_ms(ms: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bike_pedals_on_power_and_banks_into_the_corner() {
+        let reg = Registry::load().unwrap();
+        let mut save = SaveData::fresh(&reg);
+        save.active_uid = save.garage.iter().find(|k| k.vehicle_id == "ofo199").unwrap().uid;
+        save.driver_index = 3;
+        let mut sim = RaceSession::new(&reg, &save, RaceMode::DriftLab, "drift_lab", None, None);
+        assert!(sim.player().vehicle_def.bicycle());
+        assert_eq!(sim.driver_index, 3);
+        let gas = RaceInput {
+            throttle: true,
+            ..RaceInput::default()
+        };
+        for _ in 0..100 {
+            sim.step(gas, &reg);
+        }
+        for _ in 0..32 {
+            sim.step(RaceInput { steer: 1, ..gas }, &reg);
+        }
+        assert!(sim.player().roll > 0.12);
+        let phase = sim.player().pedal_phase;
+        let wheel = sim.player().wheel_spin;
+        assert!(phase > 0.0);
+        for _ in 0..20 {
+            sim.step(RaceInput::default(), &reg);
+        }
+        assert_eq!(sim.player().pedal_phase, phase);
+        assert!(sim.player().wheel_spin > wheel);
+    }
 
     #[test]
     fn lab_drives_across_the_field_and_resets_to_its_spawn() {

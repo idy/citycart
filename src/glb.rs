@@ -145,8 +145,8 @@ pub struct WheelAsset {
 pub struct VehicleModel {
     pub paint_mesh: Option<GpuMesh>,
     pub trim_mesh: Option<GpuMesh>,
-    /// Handheld AI LOD: trim + wheels merged into 1 single draw call!
-    pub ai_merged_trim: Option<GpuMesh>,
+    /// Handheld rivals draw their wheels, trim and seated rider in one call.
+    pub ai_merged_trim: Vec<GpuMesh>,
     pub decals: Vec<TexturedPart>,
     pub wheels: Vec<WheelAsset>,
     pub sockets: HashMap<String, V3>,
@@ -161,11 +161,13 @@ fn node_matrix(node: &gltf::Node) -> M4 {
             matrix[2][0], matrix[2][1], matrix[2][2], matrix[2][3],
             matrix[3][0], matrix[3][1], matrix[3][2], matrix[3][3],
         ]),
-        gltf::scene::Transform::Decomposed { translation, rotation, scale } => {
-            M4::translate(v3(translation[0], translation[1], translation[2]))
-                .mul(M4::from_quat(rotation))
-                .mul(M4::scale(v3(scale[0], scale[1], scale[2])))
-        }
+        gltf::scene::Transform::Decomposed {
+            translation,
+            rotation,
+            scale,
+        } => M4::translate(v3(translation[0], translation[1], translation[2]))
+            .mul(M4::from_quat(rotation))
+            .mul(M4::scale(v3(scale[0], scale[1], scale[2]))),
     }
 }
 
@@ -177,7 +179,9 @@ fn linear_to_srgb_u8(x: f32) -> u8 {
 
 fn read_primitive(prim: &gltf::Primitive, bin: &[u8], xform: M4, bake_color: [u8; 4]) -> CpuMesh {
     let reader = prim.reader(|_buf| Some(bin));
-    let Some(pos_iter) = reader.read_positions() else { return CpuMesh::default() };
+    let Some(pos_iter) = reader.read_positions() else {
+        return CpuMesh::default();
+    };
     let positions_raw: Vec<[f32; 3]> = pos_iter.collect();
     let vcount = positions_raw.len();
     let normals_raw: Vec<[f32; 3]> = reader
@@ -210,7 +214,9 @@ fn read_primitive(prim: &gltf::Primitive, bin: &[u8], xform: M4, bake_color: [u8
 }
 
 fn load_embedded_image_texture(img: &gltf::Image, bin: &[u8]) -> Option<OwnedTexture> {
-    let gltf::image::Source::View { view, mime_type } = img.source() else { return None };
+    let gltf::image::Source::View { view, mime_type } = img.source() else {
+        return None;
+    };
     let start = view.offset();
     let end = start + view.length();
     if end > bin.len() {
@@ -273,8 +279,8 @@ fn parse_glb(path: &Path) -> Result<(gltf::Document, Vec<u8>), String> {
 }
 
 /// Loads a vehicle `.glb` separating `Mat_PaintPrimary`, merged trim, textured decals,
-/// 4 individual spinning/steering wheel pivots, and upgrade sockets (`socket_*`).
-pub fn load_vehicle_glb(path: &Path) -> Result<VehicleModel, String> {
+/// wheel pivots and upgrade sockets. Rival poses are relative to the saddle.
+pub fn load_vehicle_glb(path: &Path, rivals: &[CpuMesh]) -> Result<VehicleModel, String> {
     let (doc, bin) = parse_glb(path)?;
     let mut paint_cpu = CpuMesh::default();
     let mut trim_cpu = CpuMesh::default();
@@ -298,7 +304,10 @@ pub fn load_vehicle_glb(path: &Path) -> Result<VehicleModel, String> {
         if name.starts_with("socket_") {
             sockets.insert(name.to_string(), world.transform_point(V3::ZERO));
         }
-        let cur_wheel = if matches!(name, "Wheel_FL" | "Wheel_FR" | "Wheel_RL" | "Wheel_RR") {
+        let cur_wheel = if matches!(
+            name,
+            "Wheel_FL" | "Wheel_FR" | "Wheel_RL" | "Wheel_RR" | "Wheel_F" | "Wheel_R"
+        ) {
             let pivot = world.transform_point(V3::ZERO);
             wheels_cpu.entry(name.to_string()).or_insert_with(|| (pivot, CpuMesh::default()));
             Some(name)
@@ -365,17 +374,33 @@ pub fn load_vehicle_glb(path: &Path) -> Result<VehicleModel, String> {
         }
     }
 
-    let mut ai_trim_cpu = trim_cpu.clone();
+    let mut ai_trim_cpu = (!rivals.is_empty()).then(|| trim_cpu.clone());
     let mut wheels = Vec::new();
     for (name, (pivot, cpu)) in wheels_cpu {
-        ai_trim_cpu.append_transformed(&cpu, M4::translate(pivot), None);
+        if let Some(trim) = &mut ai_trim_cpu {
+            trim.append_transformed(&cpu, M4::translate(pivot), None);
+        }
         if let Some(mesh) = cpu.upload() {
-            wheels.push(WheelAsset { pivot, mesh, is_front: name == "Wheel_FL" || name == "Wheel_FR" });
+            wheels.push(WheelAsset {
+                pivot,
+                mesh,
+                is_front: matches!(name.as_str(), "Wheel_F" | "Wheel_FL" | "Wheel_FR"),
+            });
         }
     }
     let paint_mesh = paint_cpu.upload();
     let trim_mesh = trim_cpu.upload();
-    let ai_merged_trim = ai_trim_cpu.upload();
+    let mut ai_merged_trim = Vec::with_capacity(rivals.len());
+    if let Some(trim) = ai_trim_cpu {
+        let seat = *sockets
+            .get("socket_driver")
+            .ok_or_else(|| format!("{} missing seat", path.display()))?;
+        for driver in rivals {
+            let mut outfit = trim.clone();
+            outfit.append_transformed(driver, M4::translate(seat), None);
+            ai_merged_trim.push(outfit.upload().ok_or("failed to upload rival")?);
+        }
+    }
     let mut decals = Vec::new();
     let images: Vec<gltf::Image> = doc.images().collect();
     for (img_idx, cpu) in decal_buckets {

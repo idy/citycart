@@ -16,6 +16,8 @@ unsafe extern "C" {
 pub const UPGRADE_COSTS: [u32; 4] = [0, 350, 800, 1600]; // Lv1->2, Lv2->3, Lv3->4
 pub const PAINT_COST: u32 = 300;
 pub const FLAME_COST: u32 = 500;
+pub const DRIVER_COUNT: usize = 4;
+const STARTER_KART_SCHEMA: u32 = 2;
 
 pub const PAINT_PALETTE: [&str; 7] = [
     "#FACC15", "#F8FAFC", "#E53E29", "#38BDF8", "#10B981", "#A855F7", "#EC4899",
@@ -330,7 +332,9 @@ impl KartInstance {
         } else {
             let base = (def.price as f32 * 0.50).round() as u32;
             let inv = (self.invested_coins as f32 * 0.60).round() as u32;
-            base + inv + 120
+            // A brand new free vehicle can be reclaimed at the dealer. Pay
+            // back real investment but never mint coins by cycling it.
+            base + inv + if def.price == 0 && self.races_run == 0 { 0 } else { 120 }
         }
     }
 }
@@ -383,6 +387,8 @@ impl TrackRecord {
 pub struct SaveData {
     pub schema: u32,
     pub lang: String,
+    #[serde(default, deserialize_with = "read_driver_index")]
+    pub driver_index: usize,
     pub coins: u32,
     pub total_coins_earned: u32,
     pub ofo_refund_trophy: bool,
@@ -414,22 +420,30 @@ fn enabled_by_default() -> bool {
     true
 }
 
+// An unavailable driver falls back to Citrus without discarding the garage.
+fn read_driver_index<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_u64().filter(|&i| i < DRIVER_COUNT as u64).unwrap_or(0) as usize)
+}
+
 impl SaveData {
     pub fn fresh(reg: &Registry) -> Self {
-        let starter = reg.vehicle("ofo199");
-        let k0 = KartInstance::new(1, starter);
         Self {
-            schema: 1,
+            schema: STARTER_KART_SCHEMA,
             lang: Self::default_lang(),
+            driver_index: 0,
             coins: 450,
             total_coins_earned: 0,
             ofo_refund_trophy: false,
-            next_uid: 2,
+            next_uid: 3,
             active_uid: 1,
             license: LicenseTier::Rookie,
             passed_exams: BTreeSet::new(),
             lab_drills_cleared: BTreeSet::new(),
-            garage: vec![k0],
+            garage: vec![
+                KartInstance::new(1, reg.vehicle("kart_base")),
+                KartInstance::new(2, reg.vehicle("ofo199")),
+            ],
             records: BTreeMap::new(),
             novice_boost_assist: true,
             tour_wins: 0,
@@ -471,23 +485,33 @@ impl SaveData {
         }
     }
 
+    fn restore_garage(&mut self, reg: &Registry) {
+        // Grant the new starter only once, even if it is later scrapped.
+        let grant_starter =
+            self.schema < STARTER_KART_SCHEMA && !self.garage.iter().any(|k| k.vehicle_id == "kart_base");
+        if self.garage.is_empty() || grant_starter {
+            let last_uid = self.garage.iter().map(|k| k.uid).max().unwrap_or(0);
+            let uid = self.next_uid.max(last_uid + 1);
+            self.garage.push(KartInstance::new(uid, reg.vehicle("kart_base")));
+            self.next_uid = uid + 1;
+        }
+        self.schema = self.schema.max(STARTER_KART_SCHEMA);
+        if !self.garage.iter().any(|k| k.uid == self.active_uid) {
+            self.active_uid = self.garage[0].uid;
+        }
+    }
+
     pub fn load(reg: &Registry) -> Self {
         #[cfg(target_os = "emscripten")]
-        unsafe { cc_restore_save() };
+        unsafe {
+            cc_restore_save()
+        };
         let dir = Self::resolve_dir();
         let path = dir.join("save.json");
         if let Ok(raw) = std::fs::read_to_string(&path) {
             if let Ok(mut s) = serde_json::from_str::<SaveData>(&raw) {
                 s.save_dir = dir;
-                if s.garage.is_empty() {
-                    let k = KartInstance::new(s.next_uid.max(1), reg.vehicle("ofo199"));
-                    s.active_uid = k.uid;
-                    s.next_uid = k.uid + 1;
-                    s.garage.push(k);
-                }
-                if !s.garage.iter().any(|k| k.uid == s.active_uid) {
-                    s.active_uid = s.garage[0].uid;
-                }
+                s.restore_garage(reg);
                 return s;
             }
         }
@@ -551,7 +575,22 @@ impl SaveData {
         false
     }
 
+    pub fn owned_free_vehicle(&self, def: &VehicleDef) -> Option<u32> {
+        if def.price != 0 {
+            return None;
+        }
+        self.garage
+            .iter()
+            .find(|k| k.vehicle_id == def.id && !k.clunker)
+            .map(|k| k.uid)
+    }
+
     pub fn buy_vehicle(&mut self, def: &VehicleDef) -> Result<u32, &'static str> {
+        if let Some(uid) = self.owned_free_vehicle(def) {
+            self.active_uid = uid;
+            self.persist();
+            return Ok(uid);
+        }
         if self.coins < def.price {
             return Err("not_enough_coins");
         }
@@ -676,6 +715,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn driver_choice_round_trips_and_unknown_drivers_do_not_reset_progress() {
+        let reg = Registry::load().unwrap();
+        let mut save = SaveData::fresh(&reg);
+        assert_eq!(save.driver_index, 0);
+        assert_eq!(save.active_kart().vehicle_id, "kart_base");
+        assert_eq!(save.garage[1].vehicle_id, "ofo199");
+        save.coins = 2468;
+        for index in 0..DRIVER_COUNT {
+            save.driver_index = index;
+            let restored: SaveData = serde_json::from_value(serde_json::to_value(&save).unwrap()).unwrap();
+            assert_eq!(restored.driver_index, index);
+        }
+        for invalid in [-1, DRIVER_COUNT as i32, 999] {
+            let mut raw = serde_json::to_value(&save).unwrap();
+            raw["driver_index"] = invalid.into();
+            let restored: SaveData = serde_json::from_value(raw).unwrap();
+            assert_eq!(restored.driver_index, 0);
+            assert_eq!(restored.coins, 2468);
+        }
+    }
+
+    #[test]
+    fn original_garage_keeps_the_selected_vehicle_and_receives_one_starter() {
+        let reg = Registry::load().unwrap();
+        let mut old = SaveData::fresh(&reg);
+        old.schema = 1;
+        old.garage = vec![
+            KartInstance::new(1, reg.vehicle("ofo199")),
+            KartInstance::new(7, reg.vehicle("tofu86")),
+        ];
+        old.active_uid = 7;
+        old.next_uid = 8;
+        old.active_kart_mut().upgrades.nitro = 3;
+        old.active_kart_mut().trophies = 4;
+        let mut raw = serde_json::to_value(&old).unwrap();
+        raw.as_object_mut().unwrap().remove("driver_index");
+        let mut restored: SaveData = serde_json::from_value(raw).unwrap();
+        restored.restore_garage(&reg);
+        assert_eq!(restored.driver_index, 0);
+        assert_eq!(restored.active_uid, 7);
+        assert_eq!(restored.next_uid, 9);
+        assert_eq!(restored.garage[2].vehicle_id, "kart_base");
+        assert_eq!(restored.garage[2].uid, 8);
+        restored.restore_garage(&reg);
+        assert_eq!(restored.garage.len(), 3);
+        restored.garage.pop();
+        let mut reopened: SaveData = serde_json::from_value(serde_json::to_value(restored).unwrap()).unwrap();
+        reopened.restore_garage(&reg);
+        assert_eq!(reopened.garage.len(), 2);
+        assert_eq!(
+            serde_json::to_value(reopened.garage).unwrap(),
+            serde_json::to_value(old.garage).unwrap()
+        );
+    }
+
+    #[test]
+    fn free_starters_are_selected_without_duplicates_or_scrap_profit() {
+        let reg = Registry::load().unwrap();
+        let mut save = SaveData::fresh(&reg);
+        save.save_dir = std::env::temp_dir().join("citycart_test_starters");
+        let coins = save.coins;
+        for id in ["kart_base", "ofo199"] {
+            let def = reg.vehicle(id);
+            let existing = save.owned_free_vehicle(def).unwrap();
+            assert_eq!(save.buy_vehicle(def), Ok(existing));
+            assert_eq!(save.active_uid, existing);
+            assert_eq!(save.garage.len(), 2);
+            assert_eq!(save.scrap_active(&reg), Ok(0));
+            assert!(save.buy_vehicle(def).is_ok());
+            assert_eq!(save.coins, coins);
+            assert_eq!(save.garage.len(), 2);
+        }
+    }
+
+    #[test]
     fn older_saves_keep_music_mute_and_default_to_camera_effects() {
         let reg = Registry::load().unwrap();
         let mut saved = serde_json::to_value(SaveData::fresh(&reg)).unwrap();
@@ -734,6 +848,9 @@ mod tests {
         let reg = Registry::load().unwrap();
         let mut save = SaveData::fresh(&reg);
         save.save_dir = std::env::temp_dir().join("citycart_test_econ");
+        save.garage.retain(|k| k.vehicle_id == "ofo199");
+        save.active_uid = save.garage[0].uid;
+        let ofo_uid = save.active_uid;
         // Cannot scrap last vehicle
         assert_eq!(save.scrap_active(&reg), Err("last_vehicle_protected"));
 
@@ -768,7 +885,7 @@ mod tests {
         save.earn_coins(1500);
         let tofu_uid = save.buy_vehicle(reg.vehicle("tofu86")).unwrap();
         assert_eq!(save.garage.len(), 2);
-        save.active_uid = 1; // switch back to clunker OFO-199
+        save.active_uid = ofo_uid; // switch back to clunker OFO-199
         let refunded = save.scrap_active(&reg).unwrap();
         assert!(refunded >= 400);
         assert_eq!(save.garage.len(), 1);

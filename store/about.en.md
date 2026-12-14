@@ -15,7 +15,7 @@
   5. **Knockout Race**: 4-kart 3-lap elimination where 4th place drops out every lap until a 1v1 finale.
   6. **City F1 GP**: 1-lap Q1 qualifying plus a 4-lap street race with tire wear, a 2.5-second **Pit Stop** (fresh softs + full dual N2O), and dual **DRS** slipstream zones.
   7. **World Tour Cup**: Multi-stage points tournament with inter-stage garage tuning and car swapping.
-- **Meme Garage, Socket Upgrades & Clunker Economy**: Start with **OFO-199** and save coins for **TOFU-86**. Upgrade Engine, Tires, Nitro, and Drift ECU across 4 levels with visible 3D parts, swap paint and nitro flame colors, and manage each kart's full-power mileage: when it wears out into a smoking Clunker (`-20%` top speed), keep driving it, collect it, or scrap it for coins toward a fresh ride.
+- **Your garage**. Drive the open Aurora 02 or pedal the two-wheel OFO-199 through a drift. Choose a racer in Garage → Drivers, then try them out on the practice ground. The enclosed TOFU-86 has tinted windows. Upgrade four performance slots, change paint and boost colours, or retire a worn-out vehicle for coins.
 - **Five-Tier License Ladder**: Earn Rookie, L3, L2, L1, and PRO certifications to unlock faster S1–S4 speed classes and coin bonuses.
 
 ## Tips

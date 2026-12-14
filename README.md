@@ -11,7 +11,8 @@ PopKart-style 3D arcade street drift kart racer built in Rust + raylib for **Giz
 - **AI Rivals**: KAI (smooth), MAX (aggressive) and LEO (blocker) pick different lines in Street Race, move out to pass, and lose or trade speed on contact. Their karts and pace grow with your license, with a capped (≤ 5 %) catch-up only beyond 180 m. The HUD shows gaps ahead and behind, overtakes and the final lap.
 - **Race Feedback**: an original lobby theme and race score, musical start and final-lap cues, and distinct sounds and effects for tire slip, impacts, and boosts. Controllers with rumble support give short feedback pulses.
 - **Data-Driven Assets**: `assets/vehicles/`, `assets/parts/`, `assets/buildings/`, `assets/tracks/`, plus `scripts/check_assets.py` validation. Add new karts, upgrade sockets, building kits, or city circuits without modifying core Rust code.
-- **3D Karts and Tracks**: Blender-built `OFO-199` and `TOFU-86` karts with separate handheld and rival meshes, 8 upgrade parts, a helmeted driver, the Shanghai Bund circuit, and a 220 × 200 m open drift yard.
+- **Vehicles and racers**. Start in the blue and white Aurora 02 or ride the two-wheel OFO-199. Open Garage → Drivers to choose Citrus, Sprout, Peach or Bao. Confirm with A or take a test ride with Y. Closed cars such as the TOFU-86 keep their tinted windows and hide the driver.
+- **Tracks**. Race the Shanghai Bund circuit or practise in a 220 × 200 m open drift yard.
 - **Garage Economy & License Ladder**: 4-slot Lv.1→4 upgrades, 7 paint & 5 flame shader colors, full-power mileage with sudden Clunker breakdown state (still drivable/collectible, or scrap-for-coins with last-car anti-deadlock), and 5-tier License progression (`Rookie → L3 → L2 → L1 → PRO`).
 
 ## Controls

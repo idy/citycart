@@ -1,0 +1,33 @@
+id = "kart_base"
+layout = "kart"
+name = "Aurora 02"
+name_zh = "极光 02"
+origin = "CN"
+license = "rookie"
+price = 0
+max_races = 12
+clunker_speed_mult = 0.80
+clunker_gag = "Worn slicks · Time for a pit stop"
+clunker_gag_zh = "热熔胎磨平了 · 该进站啦"
+passive = "launch"
+passive_desc = "Fast launch and forgiving drift recovery."
+passive_desc_zh = "起步喷加速，收漂容易回正。"
+default_paint = "#2665F5"
+default_flame = "#22D3EE"
+body_glb = "body.glb"
+lite_glb = "body_lite.glb"
+ai_glb = "body_ai.glb"
+
+[stats]
+speed = 64
+drift = 70
+charge = 68
+nitro = 64
+
+[physics]
+wheelbase = 1.22
+track_width = 1.26
+drift_grip = 1.02
+charge_rate = 1.04
+launch_bonus = 1.15
+wall_keep = 0.92

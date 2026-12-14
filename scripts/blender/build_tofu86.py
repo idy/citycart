@@ -17,7 +17,7 @@ import sys
 import bmesh
 import bpy
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Vector
 
 sys.dont_write_bytecode = True  # keep scripts/blender free of __pycache__
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -366,7 +366,10 @@ def build(q):
         c_pts = [(0.40, zr0 + 0.01), (0.47, zr0 + 0.01), (0.87, belt(0.87) + 0.005), (0.64, belt(0.64) + 0.005)]
         gh.append(L.prism(f"CPillar_{side}", [(sx * (side_x(z) + 0.004), y, z) for (y, z) in c_pts], (-sx * 0.07, 0, 0), M["paint"],
                           bev=0.012 * q["beam_bevel"], split=36))
-        # window sash (black rubber) around the open front side window
+        # The coupe always races with its tinted side windows closed.
+        panel = [(-0.28, belt(-0.28)), (-0.012, zr0), (0.205, zr0), (0.205, belt(0.205))]
+        gh.append(L.prism(f"SideGlass_{side}", [(sx * (side_x(z) - 0.022), y, z) for y,z in panel],
+                          (-sx * .012, 0, 0), M["glass"], split=None))
         sash = [(-0.28, belt(-0.28) + 0.01), (ws_top[0] + 0.02, zr0 - 0.005), (0.19, zr0 - 0.005)]
         for k in range(len(sash) - 1 if q["detail"] else 0):
             (ya, za), (yb, zb) = sash[k], sash[k + 1]
@@ -383,6 +386,8 @@ def build(q):
                         bev=0.015 if q["detail"] else 0, segs=1))
         if q["detail"]:
             gh.append(L.box(f"MirrorGlass_{side}", (sx * 0.62, -0.193, belt(-0.22) + 0.085), (0.085, 0.006, 0.055), M["glass"]))
+    gh.append(L.prism("Windshield", [(-.496,-.30,.657),(.496,-.30,.657),(.405,-.032,1.023),
+                     (-.405,-.032,1.023)], (0,.014,0), M["glass"], split=None))
     # hatch glass (opaque tint) between the C-pillars
     hx_t, hx_b = side_x(zr0) - 0.05, side_x(0.70) - 0.06
     h_pts = [(-hx_t, 0.46, zr0 + 0.005), (hx_t, 0.46, zr0 + 0.005), (hx_b, 0.865, 0.712), (-hx_b, 0.865, 0.712)]
@@ -470,35 +475,7 @@ def build(q):
                          uv=((0, vb), (1, vb), (1, vt), (0, vt))))
     L.join("Decals", dec, root)
 
-    # ---------------- cabin: dash, steering wheel, seat, water cup
-    cab = []
-    cab.append(L.box("Dash", (0, -0.225, 0.605), (0.92, 0.21, 0.13), M["interior"], bev=0.03 if q["detail"] else 0.0, segs=1))
-    if ai:  # AI karts are seen from 8-100 m: keep only the dash and the red seat that fill the open cabin
-        cab.append(L.box("SeatBase", (0, 0.14, 0.265), (0.44, 0.34, 0.09), M["seat"]))
-        cab.append(L.box("SeatBack", (0, 0.36, 0.55), (0.44, 0.10, 0.56), M["seat"], rot=(-0.22, 0, 0)))
-        L.join("Cabin_WaterCup", cab, root)
-        return root
-    cab.append(L.box("Binnacle", (0, -0.235, 0.675), (0.30, 0.09, 0.06), M["rubber"], bev=0.02 if q["detail"] else 0))
-    wc, wn = Vector((0, -0.17, 0.63)), Vector((0, 0.82, 0.57)).normalized()
-    orient = Matrix.Translation(wc) @ wn.to_track_quat("Z", "Y").to_matrix().to_4x4()
-    sw = L.torus("SteerRim", (0, 0, 0), 0.15, 0.022, M["rubber"], seg=q["torus_seg"], mseg=q["torus_mseg"], axis="Z")
-    sw.data.transform(orient)
-    cab.append(sw)
-    cab.append(L.tube("SteerSpokes", [wc + Vector((-0.14, 0, 0)), wc, wc + Vector((0.14, 0, 0))], 0.014, M["rubber"], sides=4))
-    cab.append(L.tube("SteerCol", [wc - wn * 0.02, wc - wn * 0.16], 0.025, M["rubber"], sides=q["tube_sides"]))
-    hub = L.cyl("SteerHub", (0, 0, 0.01), 0.04, 0.03, M["caliper"], verts=8)
-    hub.data.transform(orient)
-    cab.append(hub)
-    # bucket seat
-    cab.append(L.box("SeatBase", (0, 0.14, 0.265), (0.44, 0.34, 0.09), M["seat"], bev=0.03 if q["detail"] else 0))
-    cab.append(L.box("SeatBack", (0, 0.36, 0.55), (0.44, 0.10, 0.56), M["seat"], rot=(-0.22, 0, 0), bev=0.035 if q["detail"] else 0, segs=1))
-    for side in ((-1, 1) if q["detail"] else ()):
-        cab.append(L.box(f"SeatWing_{side}", (side * 0.22, 0.31, 0.52), (0.07, 0.16, 0.42), M["interior"], rot=(-0.22, 0, 0), bev=0.02 if q["detail"] else 0))
-    # Initial-D paper cup of water on the dash (slightly oversized so it reads in game)
-    cx, cy, cz = 0.27, -0.185, 0.672
-    cab.append(L.cyl("Cup", (cx, cy, cz + 0.05), 0.033, 0.10, M["cup"], verts=q["cup_seg"], r2=0.047, split=60))
-    cab.append(L.cyl("CupWater", (cx, cy, cz + 0.088), 0.043, 0.012, M["water"], verts=q["cup_seg"]))
-    L.join("Cabin_WaterCup", cab, root)
+    # The enclosed cabin has no visible driver or props.
     return root
 
 
