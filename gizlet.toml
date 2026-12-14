@@ -1,10 +1,10 @@
 id = "io.github.idy.citycart"
 name = "CityCart"
-version = "0.3.1"
+version = "0.3.2"
 kind = "app"
 category = "game"
 subcategories = ["racing", "arcade"]
-description = "PopKart-style 3D street drift kart racer: master 120 Hz double-boost & cut-drift, upgrade meme karts, manage sudden clunker wear & scrap-for-coins, and race 3 AI rivals across 7 modes including City F1 GP & World Tour."
+description = "Drift through 12 cities, time a boost on landing, and race for the World Finals. Choose from four drivers, three body kits and a two-wheel city bike."
 color = "#E53E29"
 license = "MIT"
 runtime = 1
@@ -13,19 +13,20 @@ cover = "store/cover.png"
 web_play = true
 screenshots = [
     "docs/screenshots/title.png",
-    "docs/screenshots/race.png",
+    "docs/screenshots/drift.png",
     "docs/screenshots/garage.png",
-    "docs/screenshots/modes.png",
-    "docs/screenshots/rush.png",
-    "docs/screenshots/f1.png",
-    "docs/screenshots/license.png",
+    "docs/screenshots/bike.png",
+    "docs/screenshots/london.png",
+    "docs/screenshots/cyber.png",
+    "docs/screenshots/sky.png",
+    "docs/screenshots/world.png",
 ]
 
 [names]
 zh-CN = "城市卡丁车"
 
 [descriptions]
-zh-CN = "跑跑卡丁车手感 3D 城市街机漂移竞速：120 Hz 双喷/断位/拖漂微操、名梗精模车库改装与阶跃报废拆解经济，和 3 名 AI 对手同场，涵盖街头竞速、练习场、计时赛、卡点赛、末位淘汰、F1 城市进站大奖赛与巡回杯七种赛制及五级驾照。"
+zh-CN = "在 12 座城市练漂移、接双喷，冲上伦敦塔桥再落地加速。选四位车手之一，换上喜欢的卡丁车套件，或骑两轮小黄车挑战世界总决赛。"
 
 [links]
 website = "https://github.com/idy/citycart"

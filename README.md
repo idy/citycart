@@ -1,6 +1,6 @@
 # CityCart · 城市卡丁车
 
-PopKart-style 3D arcade street drift kart racer built in Rust + raylib for **Gizlet OS (R36MAX2 / R36S)**, **macOS**, **Windows**, and **WebAssembly (`gizlet.io` Play Online)**.
+A 3D arcade drift racer built in Rust + raylib for **Gizlet OS (R36MAX2 / R36S)**, **macOS**, **Windows**, and **WebAssembly (`gizlet.io` Play Online)**.
 
 ![CityCart Cover](store/cover.png)
 
@@ -12,8 +12,20 @@ PopKart-style 3D arcade street drift kart racer built in Rust + raylib for **Giz
 - **Race Feedback**: an original lobby theme and race score, musical start and final-lap cues, and distinct sounds and effects for tire slip, impacts, and boosts. Controllers with rumble support give short feedback pulses.
 - **Data-Driven Assets**: `assets/vehicles/`, `assets/parts/`, `assets/buildings/`, `assets/tracks/`, plus `scripts/check_assets.py` validation. Add new karts, upgrade sockets, building kits, or city circuits without modifying core Rust code.
 - **Vehicles and racers**. Start in the blue and white Aurora 02 or ride the two-wheel OFO-199. Open Garage → Drivers to choose Blaze, Sprout, Aya or Rin. Press X for a close-up or full view. Confirm with A or take a test ride with Y. Closed cars such as the TOFU-86 keep their tinted windows and hide the driver.
-- **Tracks**. Race the Shanghai Bund circuit or practise in a 220 × 200 m open drift yard.
+- **Tracks**. Race 12 city circuits or practise in a 220 × 200 m open drift yard. Each regional cup connects three cities. The World Finals save your progress across all 12 Grands Prix. Win the title to unlock mirrored layouts and gold paint.
 - **Garage Economy & License Ladder**: 4-slot Lv.1→4 upgrades, 7 paint & 5 flame shader colors, full-power mileage with sudden Clunker breakdown state (still drivable/collectible, or scrap-for-coins with last-car anti-deadlock), and 5-tier License progression (`Rookie → L3 → L2 → L1 → PRO`).
+
+## From the garage to the grid
+
+In Garage → Drivers, switch between the portrait and vehicle cameras with X. All four drivers use the same editable face, with their own hairstyles, racing suits, iris palettes and expressions. See [Gizlet Models](https://github.com/gizlet/models/tree/63401a5032696ed123d14be6e3225900b6ed8de7) for the original Blender files, including the white head and neutral chassis. The game keeps the two most recently viewed close-ups in memory and releases them when you race.
+
+| Eastern Cup | North America Cup | European Cup | Fantasy Cup |
+| --- | --- | --- | --- |
+| Shanghai | New York | Paris | Gothic City |
+| Beijing | Las Vegas | London | Neon City |
+| Chongqing | San Francisco | Monaco | Cloud Bathhouse |
+
+Release the throttle in the air and tap it on landing for a boost. On the London bridge, pick your line as the drawbridge rises. Earn PRO to race the water rails at Cloud Bathhouse.
 
 ## Controls
 
@@ -50,4 +62,4 @@ Press `X` in the lobby or use the pause menu to cycle the music between Full, Of
 ./scripts/dev.sh package   # Build Gizlet OS .gzl package (requires GIZLET_RAYLIB_LIB & zig)
 ```
 
-License: MIT (see `LICENSE` and `ASSETS.md`).
+See [LICENSE](LICENSE) and [asset credits](ASSETS.md) for the MIT code and artwork and the CC0 head.

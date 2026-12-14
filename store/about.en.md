@@ -1,6 +1,8 @@
 # CityCart
 
-**CityCart** is a 3D PopKart-style arcade street drift racer built in Rust + raylib for Gizlet handhelds, desktop, and web browsers.
+Start on the Shanghai Bund, drift through Beijing’s gates and climb the stacked roads of Chongqing. Each regional cup takes you through three cities. Your results carry over when you put the game down between rounds.
+
+Lift off the throttle over the San Francisco jumps, then tap it on landing for a boost. Time your run across London’s drawbridge and kick up spray on the Cloud Bathhouse water rails. Earn PRO to enter the 12-stop World Finals. A championship win unlocks mirrored circuits and gold paint.
 
 ## What You Can Do
 
@@ -26,4 +28,4 @@
 
 ## Credits
 
-Built with Rust, raylib, `rayui`, and `gizlet-device-input`. Original 3D models created in Blender; MIT licensed.
+Built with Rust, raylib, `rayui` and `gizlet-device-input`. The drivers use a CC0 head and facial textures from VRoid Project / pixiv. See ASSETS.md in the package for full credits.
