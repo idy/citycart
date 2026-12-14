@@ -98,6 +98,20 @@ pub struct LandmarkPlacement {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeStyle {
+    Cable,
+    Truss,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct BridgeSpan {
+    pub style: BridgeStyle,
+    pub start: f32,
+    pub end: f32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct TrackDef {
     pub id: String,
     pub name: String,
@@ -125,6 +139,10 @@ pub struct TrackDef {
     pub pit_lane: [f32; 3],
     pub checkpoints: Vec<f32>,
     pub boost_pads: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub bridges: Vec<BridgeSpan>,
+    #[serde(default)]
+    pub riverbanks: Vec<[f32; 4]>,
     #[serde(default)]
     pub landmarks: Vec<LandmarkPlacement>,
 }
@@ -221,6 +239,16 @@ impl Registry {
                 if tt.is_file() {
                     let raw = std::fs::read_to_string(&tt).map_err(|e| format!("{}: {e}", tt.display()))?;
                     let t: TrackDef = toml::from_str(&raw).map_err(|e| format!("{}: {e}", tt.display()))?;
+                    for span in &t.bridges {
+                        if !(0.0 <= span.start && span.start < span.end && span.end <= 1.0) || t.is_lab {
+                            return Err(format!("{}: invalid bridge span", tt.display()));
+                        }
+                    }
+                    for &[x0, z0, x1, z1] in &t.riverbanks {
+                        if t.is_lab || !(x0 < x1 && z0 < z1) || ![x0, x1, z0, z1].iter().all(|x| x.is_finite()) {
+                            return Err(format!("{}: invalid riverbank footprint", tt.display()));
+                        }
+                    }
                     if t.is_lab && t.arena_size.is_some_and(|size| size.iter().any(|m| !m.is_finite() || *m <= 2.0)) {
                         return Err(format!("{}: arena width and length must be greater than 2 m", tt.display()));
                     }

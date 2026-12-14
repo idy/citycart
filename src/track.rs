@@ -251,6 +251,7 @@ impl TrackGeom {
         let step_m = if def.building_density > 0.5 { 18.0 } else { 42.0 };
         let mut cur_s = 12.0;
         let mut seed = 101u32;
+        let mut previous_store = [None; 2];
         while cur_s < total_len - 10.0 {
             let seg = Self::sample_at(&segs, total_len, cur_s);
             let chunk_idx = (cur_s / 40.0) as usize;
@@ -258,12 +259,13 @@ impl TrackGeom {
             for side in [-1.0f32, 1.0f32] {
                 seed = seed.wrapping_add(1);
                 let h = hash_u32(seed);
-                // Keep Pit Lane side clear around pit range
-                if side < 0.0 && cur_s >= pit_range.0 - 14.0 && cur_s <= pit_range.1 + 14.0 {
+                // The bridge deck has its own railings and supports.
+                if def.bridges.iter().any(|span| (span.start..=span.end).contains(&seg.t)) {
                     continue;
                 }
+                let pit_side = side < 0.0 && cur_s >= pit_range.0 - 14.0 && cur_s <= pit_range.1 + 14.0;
                 // Check clearance against every other track segment so buildings never intersect road!
-                let offset = seg.half_width + 9.5;
+                let offset = seg.half_width + if pit_side { 14.8 } else { 9.5 };
                 let cand = seg.pos + seg.right * (side * offset);
                 let mut clear = true;
                 for other in segs.iter().step_by(3) {
@@ -282,37 +284,35 @@ impl TrackGeom {
                     yaw - std::f32::consts::FRAC_PI_2
                 };
                 // Streetlamp & lush tree on sidewalk every step (every 2nd step on opposite side for clean rhythm)
-                if ((cur_s as u32 / 18) + if side > 0.0 { 0 } else { 1 }) % 2 == 0 {
+                let furniture = seg.pos + seg.right * (side * (seg.half_width + 3.4)) + seg.up * 0.18;
+                if !pit_side {
+                    let tree = (cur_s as u32 / 18 + u32::from(side > 0.0)) % 2 == 0;
+                    let (model, pos) = if tree {
+                        ("streetlamp_tree", furniture)
+                    } else {
+                        ("barrier_neon", furniture - seg.right * (side * 0.8))
+                    };
                     buildings.push(BuildingPlacement {
-                        block_id: "streetlamp_tree".into(),
-                        pos: v3(
-                            seg.pos.x + seg.right.x * (side * (seg.half_width + 3.4)),
-                            seg.pos.y,
-                            seg.pos.z + seg.right.z * (side * (seg.half_width + 3.4)),
-                        ),
-                        yaw: face_yaw,
-                        scale: 1.0,
-                        chunk_idx,
-                    });
-                } else {
-                    // Trackside racing sponsor banner board along sidewalk edge
-                    buildings.push(BuildingPlacement {
-                        block_id: "barrier_neon".into(),
-                        pos: v3(
-                            seg.pos.x + seg.right.x * (side * (seg.half_width + 2.6)),
-                            seg.pos.y,
-                            seg.pos.z + seg.right.z * (side * (seg.half_width + 2.6)),
-                        ),
+                        block_id: model.into(),
+                        pos,
                         yaw: face_yaw,
                         scale: 1.0,
                         chunk_idx,
                     });
                 }
-                if !roadside_blocks.is_empty() && (h % 100) < (def.building_density * 100.0) as u32 {
+                // Leave the water side of the embankment open to the skyline.
+                let waterfront = !def.riverbanks.is_empty() && seg.pos.y > 2.4 && side > 0.0;
+                if !waterfront && !roadside_blocks.is_empty() && (h % 100) < (def.building_density * 100.0) as u32 {
                     let bid = if (h % 5 == 0) && !skyline_blocks.is_empty() {
                         skyline_blocks[(h as usize) % skyline_blocks.len()]
                     } else {
-                        roadside_blocks[(h as usize) % roadside_blocks.len()]
+                        let previous = &mut previous_store[usize::from(side > 0.0)];
+                        let mut pick = h as usize % roadside_blocks.len();
+                        if *previous == Some(pick) {
+                            pick = (pick + 1) % roadside_blocks.len();
+                        }
+                        *previous = Some(pick);
+                        roadside_blocks[pick]
                     };
                     let sc = 0.92 + ((h >> 8) % 28) as f32 * 0.01;
                     buildings.push(BuildingPlacement {

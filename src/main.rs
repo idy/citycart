@@ -539,9 +539,11 @@ fn main() {
                 rotation: 0.0,
                 zoom: 448.0 / ui::W,
             };
-            unsafe { ffi::BeginMode2D(fbo_cam) };
-            ui::draw_sky_backdrop(sky_top, sky_hor, app.time_s);
-            unsafe { ffi::EndMode2D() };
+            if !app.r3d.has_panorama() {
+                unsafe { ffi::BeginMode2D(fbo_cam) };
+                ui::draw_sky_backdrop(sky_top, sky_hor, app.time_s);
+                unsafe { ffi::EndMode2D() };
+            }
             app.render_3d(0, 0, 448, 336, 448, 336);
             app.r3d.end_handheld_fbo();
         }
@@ -568,10 +570,11 @@ fn main() {
                 ch as f32 / scale,
             );
         } else {
-            // Crisp sky backdrop + clouds drawn inside 640x480 logical Camera2D, then pixel-exact 3D pass!
-            unsafe { ffi::BeginMode2D(ui::camera2d(view)) };
-            ui::draw_sky_backdrop(sky_top, sky_hor, app.time_s);
-            unsafe { ffi::EndMode2D() };
+            if !app.r3d.has_panorama() {
+                unsafe { ffi::BeginMode2D(ui::camera2d(view)) };
+                ui::draw_sky_backdrop(sky_top, sky_hor, app.time_s);
+                unsafe { ffi::EndMode2D() };
+            }
             app.render_3d(cx, fh - cy - ch, cw, ch, fw, fh);
         }
 

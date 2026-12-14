@@ -18,6 +18,13 @@ weight = 2
 footprint = [10.0, 7.0]
 
 [[blocks]]
+id = "street_low_c"
+role = "roadside"
+glb = "street_low_c.glb"
+weight = 1
+footprint = [11.0, 12.0]
+
+[[blocks]]
 id = "tower_glass_a"
 role = "skyline"
 glb = "tower_glass_a.glb"

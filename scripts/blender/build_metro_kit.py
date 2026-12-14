@@ -33,14 +33,16 @@ PAL = 256
 # ----------------------------------------------------------------- palette: ramps
 RAMPS = [
     # row 0: structure
-    "#F3E3C3", "#A8DCC8", "#F4B9B2", "#A9CFEA", "#F7D774", "#F6F4EE", "#CDBFAF", "#D7DCE3",
+    "#EDDBBA", "#C4D1BE", "#B8634B", "#A9CFEA", "#F7D774", "#E8DCC9", "#B7A68E", "#D7DCE3",
     "#A3ACB8", "#3B4351", "#2C313A", "#C8664A", "#4E7F86", "#8A5A3A", "#1E2128", "#2B4766",
     # row 1: accents
-    "#E0353B", "#F28C28", "#FFD23A", "#8BD448", "#5DBB4F", "#2F8B4E", "#23B5A7", "#3EE6FF",
-    "#2F6FE0", "#1E3A6E", "#7B4FD6", "#FF3FA4", "#E8B530", "#6B4A33", "#FFE9A8", "#FFFFFF",
+    "#E0353B", "#F28C28", "#FFD23A", "#8BD448", "#72AC67", "#378776", "#23B5A7", "#3EE6FF",
+    "#2F6FE0", "#1E3A6E", "#7B4FD6", "#FF3FA4", "#CEAC76", "#614840", "#FFE9A8", "#FFFFFF",
     # row 2: more building colours
     "#F08A6E", "#C9B6E8", "#E6CFA1", "#9BA86A", "#B65C3E", "#E9EEF2", "#8EC5EE", "#5FB8B5",
-    "#E9C46A", "#B8C2CC", "#2A2D33", "#FF7DB8", "#D23C8C", "#DCE3EA", "#4A90C8", "#3FA76B",
+    "#E9C46A", "#B8C2CC", "#2A2D33", "#EF7390", "#D23C8C", "#BBCED5", "#4A90C8", "#3FA76B",
+    # row 3: ground-floor canopies and shadowed returns
+    "#2B7778", "#B44932", "#313F49", "#A17255", "#DEB276",
 ]
 R = {n: i for i, n in enumerate([
     "cream", "mint", "pink", "skyblue", "butter", "white", "stone", "conc",
@@ -49,6 +51,7 @@ R = {n: i for i, n in enumerate([
     "blue", "navy", "purple", "magenta", "gold", "bark", "lamp", "pure",
     "coral", "lavender", "sand", "olive", "brick", "tile", "glass_light", "glass_teal",
     "glass_gold", "steel_light", "rubber", "pearl", "pearl_deep", "silver", "tank", "awning_green",
+    "awning_jade", "awning_vermilion", "iron", "stone_shadow", "brass",
 ])}
 DARK = 0.56  # bottom-of-ramp brightness
 
@@ -116,56 +119,72 @@ def make_palette():
             text(chs, x, y + i * ch, w, ch, col, bold)
 
     # band 64..95 -------------------------------------------------------------------
-    # qilou window A: cream frame, teal shutters, dark glass with a sky glint
-    x, y = tile("win_a", 0, 64, 32, 32)[:2]
-    rect(x, y, x + 32, y + 32, "#F3E3C3")
-    rect(x + 6, y + 5, x + 26, y + 27, "#FFFFFF")
-    vgrad(x + 8, y + 7, x + 24, y + 25, "#5D8DB8", "#243A57")
-    rect(x + 15, y + 7, x + 17, y + 25, "#F6F4EE")
-    rect(x + 9, y + 8, x + 12, y + 14, "#BFE3FF")
-    rect(x + 2, y + 6, x + 6, y + 26, "#2F9C8E")
-    rect(x + 26, y + 6, x + 30, y + 26, "#2F9C8E")
-    for k in range(y + 8, y + 25, 3):
-        rect(x + 2, k, x + 6, k + 1, "#1F6F66")
-        rect(x + 26, k, x + 30, k + 1, "#1F6F66")
-    rect(x + 4, y + 27, x + 28, y + 30, "#D8C7A5")
-    # window B: tall balcony door, warm lit interior
-    x, y = tile("win_b", 32, 64, 32, 32)[:2]
-    rect(x, y, x + 32, y + 32, "#F4B9B2")
-    rect(x + 6, y + 3, x + 26, y + 30, "#FFFFFF")
-    vgrad(x + 8, y + 5, x + 24, y + 30, "#FFE4A0", "#F0A64A")
-    rect(x + 15, y + 5, x + 17, y + 30, "#FFFFFF")
-    rect(x + 8, y + 14, x + 24, y + 15, "#FFFFFF")
-    rect(x + 10, y + 6, x + 14, y + 12, "#FFF6D6")
-    # window C: blue-grey frame, dark glass, curtains
-    x, y = tile("win_c", 64, 64, 32, 32)[:2]
-    rect(x, y, x + 32, y + 32, "#A9CFEA")
-    rect(x + 5, y + 5, x + 27, y + 27, "#F6F4EE")
-    vgrad(x + 7, y + 7, x + 25, y + 25, "#3C5F86", "#1E2E46")
-    rect(x + 7, y + 7, x + 11, y + 25, "#E86A6A")
-    rect(x + 21, y + 7, x + 25, y + 25, "#E86A6A")
-    rect(x + 13, y + 9, x + 16, y + 14, "#9FD2FF")
-    rect(x + 3, y + 27, x + 29, y + 30, "#7FA6C4")
-    # shopfront A: lit glass, mullions, dark kick plate, door
-    x, y = tile("shop_a", 96, 64, 64, 32)[:2]
-    rect(x, y, x + 64, y + 32, "#2A2D33")
-    vgrad(x + 2, y + 2, x + 62, y + 26, "#FFF1C2", "#F7B955")
-    for k in (x + 16, x + 32, x + 48):
-        rect(k - 1, y + 2, k + 1, y + 26, "#3B4351")
-    rect(x + 34, y + 8, x + 46, y + 26, "#7A4E2F")
-    rect(x + 4, y + 10, x + 14, y + 22, "#E8735A")
-    rect(x + 18, y + 12, x + 28, y + 22, "#6CC3A0")
-    rect(x + 50, y + 11, x + 60, y + 22, "#7DB6F0")
-    rect(x, y + 26, x + 64, y + 32, "#3B4351")
-    # shopfront B: half-open roller shutter
-    x, y = tile("shop_b", 160, 64, 64, 32)[:2]
-    rect(x, y, x + 64, y + 32, "#3B4351")
-    for k in range(y + 2, y + 16, 2):
-        rect(x + 2, k, x + 62, k + 1, "#C3CAD3")
-        rect(x + 2, k + 1, x + 62, k + 2, "#9AA4B0")
-    vgrad(x + 2, y + 16, x + 62, y + 30, "#FFE7A8", "#F2A24A")
-    rect(x + 10, y + 20, x + 22, y + 30, "#D2553F")
-    rect(x + 40, y + 21, x + 54, y + 30, "#4FA3D8")
+    # Histories of the two buildings read through continuous masonry, even
+    # across the returns. A thin lintel shadow is baked into each window tile.
+    def window(name, x, y, brick=False, lit=False):
+        tile(name, x, y, 32, 32)
+        wall = "#B76449" if brick else "#E2C9A5"
+        mortar = "#CE8363" if brick else "#CFB38D"
+        vgrad(x, y, x + 32, y + 32, "#83463A" if brick else "#988576", wall)
+        rect(x, y + 4, x + 32, y + 32, wall)
+        coursing = 3 if brick else 6
+        for j in range(coursing, 32, coursing):
+            rect(x, y + j, x + 32, y + j + 1, mortar)
+            for k in range(4 * ((j // coursing) % 2), 32, 8 if brick else 16):
+                rect(x + k, y + j - coursing + 1, x + k + 1, y + j, mortar)
+        rect(x + 4, y + 23, x + 28, y + 30, "#88533E" if brick else "#AC9176")
+        # Rounded arch for limestone, segmental brick arch for the red block.
+        for i in range(22):
+            dx = (i - 10.5) / 10.5
+            arch = (1 - dx * dx) ** 0.5
+            cap = round((9 - 6 * arch) if not brick else (6 - 2 * arch))
+            rect(x + 5 + i, y + cap, x + 6 + i, y + 26, "#EFDDB9")
+            if 2 <= i < 20:
+                rect(x + 5 + i, y + cap + 2, x + 6 + i, y + 26, "#504737")
+            if 4 <= i < 18:
+                colors = ("#E7AE63", "#85573F") if lit else ("#71999B", "#223843")
+                vgrad(x + 5 + i, y + cap + 4, x + 6 + i, y + 25, *colors)
+        rect(x + 9, y + 12, x + 23, y + 13, "#3D4242")
+        rect(x + 15, y + 7, x + 17, y + 25, "#3D4242")
+        rect(x + 10, y + 14, x + 12, y + 21, "#FFD89D" if lit else "#96B8B6")
+        rect(x + 14, y + 2, x + 18, y + 6, "#FFEDCF")
+        rect(x + 4, y + 26, x + 28, y + 28, "#F0DDB7")
+        rect(x + 5, y + 28, x + 27, y + 29, "#836047")
+
+    window("stone_window", 0, 64)
+    window("stone_lit", 32, 64, lit=True)
+    window("brick_window", 64, 64, brick=True)
+    window("brick_lit", 192, 208, brick=True, lit=True)
+
+    # Behind the awnings, deep window shadows keep the interior visible.
+    for x, name, glass, glow in [
+        (96, "shop_a", "#30545A", "#DEAE64"),
+        (160, "shop_b", "#51352E", "#EEA451"),
+    ]:
+        y = tile(name, x, 64, 64, 32)[1]
+        rect(x, y, x + 64, y + 32, "#202E34")
+        for panel in (3, 25, 47):
+            right = min(panel + 18, 61)
+            vgrad(x + panel, y + 4, x + right, y + 26, glass, glow)
+            rect(x + panel, y + 9, x + right, y + 10, "#23353C")
+            rect(x + panel + 2, y + 11, x + panel + 5, y + 22, "#F9D897")
+            rect(x + panel + 6, y + 13, x + panel + 12, y + 16, "#FFE4A2")
+            rect(x + panel, y + 22, x + right, y + 26, glass)
+            for col in range(panel + 1, right - 2, 5):
+                rect(x + col, y + 20, x + col + 3, y + 22, "#62452E")
+        rect(x + 25, y + 25, x + 43, y + 31, "#4C352E")
+        rect(x + 33, y + 9, x + 35, y + 30, "#322722")
+        rect(x + 2, y + 7, x + 62, y + 8, "#C79D65")
+        rect(x, y + 30, x + 64, y + 32, "#776351")
+
+    for name, x, stripe in [("jade_canvas", 128, "#316F6B"), ("red_canvas", 160, "#A2422F")]:
+        y = tile(name, x, 224, 32, 16)[1]
+        for band in range(8):
+            base = srgb(stripe if band % 2 == 0 else "#F8E1AF")
+            for line in range(16):
+                shade = 0.64 + 0.36 * math.sin((line + 1) * math.pi / 18.0)
+                col = x + 4 * band
+                rect(col, y + line, col + 4, y + line + 1, base * shade)
     # rooftop vent / AC grille
     x, y = tile("vent", 224, 64, 16, 16)[:2]
     rect(x, y, x + 16, y + 16, "#C9D1DA")
@@ -183,32 +202,27 @@ def make_palette():
     rect(x, y + 7, x + 32, y + 9, "#FFFFFF")
 
     # band 96..127 ------------------------------------------------------------------
-    # curtain wall A: blue glass, 2x2 panels, silver mullions, one lit floor
-    x, y = tile("curtain_a", 0, 96, 32, 32)[:2]
-    vgrad(x, y, x + 32, y + 32, "#7CC0F2", "#2C6BB0")
-    for k in range(32):
-        d = k
-        rect(x + max(0, d - 5), y + k, x + min(32, d), y + k + 1, np.clip(img[y + k, x + 2, :3] + 0.16, 0, 1))
-    for k in (0, 15, 16, 31):
-        rect(x, y + k, x + 32, y + k + 1, "#E3EEF8")
-        rect(x + k, y, x + k + 1, y + 32, "#E3EEF8")
-    rect(x + 1, y + 18, x + 31, y + 22, "#FFE6A0")
-    # curtain wall B: teal glass with gold mullions
-    x, y = tile("curtain_b", 32, 96, 32, 32)[:2]
-    vgrad(x, y, x + 32, y + 32, "#7FE0D6", "#1D7F86")
-    for k in range(0, 32, 8):
-        rect(x + k, y, x + k + 2, y + 32, "#E8C36A")
-    for k in (0, 16):
-        rect(x, y + k, x + 32, y + k + 2, "#E8C36A")
-    rect(x + 2, y + 4, x + 8, y + 12, "#C8FFF6")
-    # curtain wall C: warm evening grid
-    x, y = tile("curtain_c", 64, 96, 32, 32)[:2]
-    rect(x, y, x + 32, y + 32, "#28405F")
-    rng = np.random.default_rng(7)
-    for ry in range(4):
-        for cx in range(4):
-            col = "#FFD98A" if rng.random() < 0.45 else ("#6FA4D8" if rng.random() < 0.6 else "#34557D")
-            rect(x + 1 + cx * 8, y + 1 + ry * 8, x + 7 + cx * 8, y + 7 + ry * 8, col)
+    # Tinted curtain glass. Wide reflections span multiple panes, so towers
+    # hold together after reducing the texture to a few pixels at the horizon.
+    for x, name, glass, mullion in [
+        (0, "curtain_a", "#56829D", "#A4BAC4"),
+        (32, "curtain_b", "#407B85", "#97B5AE"),
+        (64, "curtain_c", "#405C73", "#AB916B"),
+    ]:
+        y = tile(name, x, 96, 32, 32)[1]
+        base = srgb(glass)
+        for j in range(32):
+            for i in range(32):
+                shine = 0.17 if (i - j // 2) % 32 < 8 else 0.0
+                shade = 0.89 + 0.1 * ((i // 8 + j // 16) % 3)
+                img[y + j, x + i, :3] = base * shade + shine
+        for i in range(0, 32, 8):
+            rect(x + i, y, x + i + 1, y + 32, mullion)
+        for j in range(0, 32, 16):
+            rect(x, y + j, x + 32, y + j + 2, "#38546A")
+            rect(x, y + j + 2, x + 32, y + j + 3, mullion)
+        if name == "curtain_c":
+            rect(x + 17, y + 4, x + 23, y + 15, "#D8AD74")
     # coin face: gold disc with a raised star
     x, y = tile("coin", 96, 96, 32, 32)[:2]
     rect(x, y, x + 32, y + 32, "#E8B530")
@@ -232,11 +246,11 @@ def make_palette():
     vtext("酒楼", x + 2, y + 4, 12, 40, "#FFD54A", bold=0.3)
     # balcony railing (white balusters over dark interior), barrier stripes, checker, chevrons
     x, y = tile("rail", 160, 96, 32, 16)[:2]
-    rect(x, y, x + 32, y + 16, "#3A4250")
-    rect(x, y, x + 32, y + 3, "#F6F4EE")
-    rect(x, y + 13, x + 32, y + 16, "#F6F4EE")
+    rect(x, y, x + 32, y + 16, "#34414A")
+    rect(x, y, x + 32, y + 2, "#C6AD86")
+    rect(x, y + 13, x + 32, y + 16, "#7D7262")
     for k in range(x + 1, x + 32, 4):
-        rect(k, y + 3, k + 2, y + 13, "#F6F4EE")
+        rect(k, y + 2, k + 1, y + 13, "#998D7B")
     x, y = tile("stripes", 160, 112, 32, 16)[:2]
     for k in range(-16, 32):
         for j in range(16):
@@ -266,20 +280,22 @@ def make_palette():
 
     # band 128..159 -----------------------------------------------------------------
     x, y = tile("sign_shop", 0, 128, 64, 16)[:2]
-    rect(x, y, x + 64, y + 16, "#1F5FC8")
-    rect(x, y + 13, x + 64, y + 16, "#FFFFFF")
-    rect(x + 2, y + 2, x + 13, y + 12, "#FFD23A")
-    rect(x + 5, y + 4, x + 10, y + 10, "#1F5FC8")
-    text("便利店", x + 16, y + 1, 46, 12, "#FFFFFF", bold=0.6)
-    x, y = tile("sign_pharm", 64, 128, 64, 16)[:2]
-    rect(x, y, x + 64, y + 16, "#1F8F5A")
-    rect(x + 4, y + 6, x + 14, y + 10, "#FFFFFF")
-    rect(x + 7, y + 3, x + 11, y + 13, "#FFFFFF")
-    text("大药房", x + 18, y + 2, 44, 12, "#FFFFFF", bold=0.6)
+    rect(x, y, x + 64, y + 16, "#173E43")
+    rect(x + 2, y + 1, x + 62, y + 2, "#B99059")
+    rect(x + 2, y + 14, x + 62, y + 15, "#B99059")
+    text("海棠茶楼", x + 7, y + 2, 50, 12, "#FFE6A1", bold=0.55)
+    x, y = tile("marquee", 64, 128, 64, 16)[:2]
+    rect(x, y, x + 64, y + 16, "#D1A160")
+    rect(x, y + 2, x + 64, y + 14, "#FFF0BB")
+    for lamp in range(x + 1, x + 64, 4):
+        rect(lamp, y, lamp + 2, y + 2, "#FFDE7C")
+        rect(lamp, y + 14, lamp + 2, y + 16, "#FFDE7C")
+    text("CINEMA", x + 7, y + 3, 50, 10, "#622F25", bold=0.4)
     x, y = tile("sign_noodle", 160, 128, 64, 16)[:2]
-    rect(x, y, x + 64, y + 16, "#F28C28")
-    rect(x, y, x + 64, y + 2, "#FFFFFF")
-    text("牛肉面馆", x + 4, y + 3, 56, 12, "#3A1A0A", bold=0.6)
+    rect(x, y, x + 64, y + 16, "#992D22")
+    rect(x + 2, y + 1, x + 62, y + 2, "#EBCB7C")
+    rect(x + 2, y + 14, x + 62, y + 15, "#EBCB7C")
+    text("江畔面馆", x + 7, y + 2, 50, 12, "#FFEBBF", bold=0.6)
     x, y = tile("sign_cart", 0, 144, 64, 16)[:2]
     rect(x, y, x + 64, y + 16, "#FFD23A")
     rect(x, y + 12, x + 64, y + 16, "#E0353B")
@@ -296,15 +312,20 @@ def make_palette():
 
     # band 160..255 -----------------------------------------------------------------
     x, y = tile("billboard", 0, 160, 128, 64)[:2]
-    vgrad(x, y, x + 128, y + 64, "#2B1060", "#0F2A6E")
-    rect(x, y, x + 128, y + 3, "#3EE6FF")
-    rect(x, y + 61, x + 128, y + 64, "#3EE6FF")
-    rect(x, y, x + 3, y + 64, "#3EE6FF")
-    rect(x + 125, y, x + 128, y + 64, "#3EE6FF")
-    text("飞车", x + 8, y + 6, 72, 38, "#FF4FB0", bold=1.2)
-    text("CITYCART", x + 10, y + 46, 70, 13, "#FFD23A", bold=0.6)
-    for k in range(4):
-        rect(x + 90 + k * 8, y + 12 + k * 6, x + 120, y + 16 + k * 6, ["#FFD23A", "#3EE6FF", "#FF4FB0", "#8BD448"][k])
+    # Vintage ferry poster, viewed broadside on a street corner.
+    rect(x, y, x + 128, y + 64, "#D6AD71")
+    rect(x + 2, y + 2, x + 126, y + 62, "#173B49")
+    vgrad(x + 5, y + 5, x + 123, y + 45, "#397379", "#FFB673")
+    yy, xx = np.mgrid[0:64, 0:128]
+    sunset = (xx - 93) ** 2 + (yy - 26) ** 2 < 17 ** 2
+    img[y:y + 64, x:x + 128][sunset, :3] = srgb("#FEE1A1")
+    for center, width, height in [(68, 8, 14), (77, 6, 25), (82, 5, 12), (105, 9, 18), (114, 12, 14)]:
+        rect(x + center - width // 2, y + 46 - height, x + center + width // 2, y + 46, "#163746")
+    rect(x + 76, y + 13, x + 78, y + 30, "#163746")
+    for j in range(3):
+        rect(x + 70 + j * 6, y + 48 + j * 4, x + 115 - j * 8, y + 50 + j * 4, "#BE9963")
+    text("浦江", x + 9, y + 10, 49, 27, "#FFF0BE", bold=0.95)
+    text("FERRY", x + 11, y + 47, 43, 10, "#FFD89A", bold=0.6)
     x, y = tile("helipad", 128, 160, 64, 64)[:2]
     rect(x, y, x + 64, y + 64, "#5B6573")
     yy, xx = np.mgrid[0:64, 0:64]
@@ -314,12 +335,13 @@ def make_palette():
     rect(x + 38, y + 18, x + 44, y + 46, "#FFFFFF")
     rect(x + 26, y + 29, x + 38, y + 35, "#FFFFFF")
     x, y = tile("podium", 192, 160, 64, 32)[:2]
-    rect(x, y, x + 64, y + 32, "#D7DCE3")
-    vgrad(x + 3, y + 3, x + 61, y + 24, "#BFE6FF", "#4D8CC8")
-    for k in range(x + 3, x + 61, 9):
-        rect(k, y + 3, k + 1, y + 24, "#F6F4EE")
-    rect(x + 24, y + 10, x + 40, y + 24, "#FFE9A8")
-    rect(x, y + 26, x + 64, y + 32, "#A3ACB8")
+    rect(x, y, x + 64, y + 32, "#ABAEA9")
+    vgrad(x + 3, y + 3, x + 61, y + 27, "#254C5A", "#6B929A")
+    vgrad(x + 17, y + 11, x + 47, y + 27, "#785239", "#DDAE74")
+    rect(x + 8, y + 8, x + 55, y + 11, "#223541")
+    for k in range(x + 3, x + 61, 7):
+        rect(k, y + 3, k + 1, y + 27, "#293E49")
+    rect(x, y + 27, x + 64, y + 32, "#50616C")
     x, y = tile("lamp_face", 192, 192, 16, 16)[:2]
     rect(x, y, x + 16, y + 16, "#FFF6D6")
     rect(x + 3, y + 3, x + 13, y + 13, "#FFFFFF")
@@ -338,6 +360,10 @@ def make_palette():
     x, y = tile("sign_mall", 64, 224, 64, 16)[:2]
     rect(x, y, x + 64, y + 16, "#1E2128")
     text("陆家嘴中心", x + 3, y + 2, 58, 12, "#E8C36A", bold=0.5)
+    x, y = tile("signal_tower", 224, 208, 16, 48)[:2]
+    rect(x, y, x + 16, y + 48, "#CA8A55")
+    rect(x + 1, y + 1, x + 15, y + 47, "#853430")
+    vtext("星光影院", x + 2, y + 2, 12, 44, "#FFEDB2", bold=0.45)
     return img
 
 
@@ -359,34 +385,67 @@ def write_png_rgba(path, arr_u8):
 
 
 def make_road(path):
-    """A repeatable asphalt strip with rubbed-in lane paint and cast concrete kerbs."""
+    """One 18 m repeat, including the drainage channels and painted kerb faces."""
     size = 512
-    road = np.empty((size, size, 4), dtype=np.uint8)
-    road[:, :, 3] = 255
-    x = np.arange(size)[None, :] / size
-    y = np.arange(size)[:, None] / size
-    grain = np.random.default_rng(77).integers(-5, 6, size=(size, size))
-    wear = -6 * (np.exp(-((x - 0.30) / 0.08) ** 2) + np.exp(-((x - 0.70) / 0.08) ** 2))
-    mottling = 2.0 * np.sin(math.tau * (4 * x + 3 * y)) + 1.3 * np.cos(math.tau * (7 * x - 5 * y))
-    road[:, :, :3] = np.clip(
-        np.array([66, 69, 76]) + (grain + wear + mottling)[:, :, None], 0, 255
-    ).astype(np.uint8)
-    for line in (slice(42, 49), slice(463, 470)):
-        road[:, line, :3] = np.array([213, 202, 179]) + grain[:, line, None] // 2
-    for y0 in (24, 280):
-        lane = slice(y0, y0 + 116)
-        road[lane, 253:259, :3] = np.array([157, 148, 131]) + grain[lane, 253:259, None]
-    for curb in (slice(0, 38), slice(474, 512)):
-        for start in range(0, size, 128):
-            slab = slice(start, start + 128)
-            color = np.array([183, 67, 55] if start % 256 == 0 else [204, 195, 177])
-            road[slab, curb, :3] = color + grain[slab, curb, None] // 2
-            road[start:start + 2, curb, :3] = color * 0.55
-        # The molded grooves read softly at speed instead of aliasing into high-contrast stripes.
-        grooves = road[7::16, curb, :3]
-        grooves[:] = (grooves * 0.83).astype(np.uint8)
-    road[:, 37:40, :3] = (44, 47, 54)
-    road[:, 472:475, :3] = (44, 47, 54)
+    rng = np.random.default_rng(77)
+    x = np.arange(size)[None, :]
+    y = np.arange(size)[:, None]
+
+    def texture(rows, columns):
+        # Bilinear interpolation with a wrapped top/bottom edge for tiled noise.
+        sample = rng.uniform(-1, 1, (rows, columns))
+        px = np.arange(size) * columns / size
+        py = np.arange(size) * rows / size
+        strips = np.array([np.interp(px, np.arange(columns), row, period=columns) for row in sample])
+        return np.array([np.interp(py, np.arange(rows), col, period=rows) for col in strips.T]).T
+
+    grain = rng.integers(-7, 8, (size, size))
+    aggregate = grain + 2.5 * texture(128, 128) + 3.5 * texture(23, 20)
+    asphalt = aggregate + 6.0 * texture(9, 11) + 4.5 * texture(6, 94)
+    # A pair of contact bands in each lane, plus loose rubber from crossing the centre line.
+    for cx, phase in ((148, 1.8), (363, 3.1)):
+        lane = x - cx - 8.0 * np.sin(math.tau * y / size + phase)
+        asphalt += 4.0 * np.exp(-(lane / 80) ** 2)
+        tire = np.abs(lane) - 22.0
+        asphalt -= 11.0 * np.exp(-(tire / 18.0) ** 2)
+        asphalt -= 4.0 * np.exp(-(tire / 5.0) ** 2)
+    for center, offset, slope in ((205, 151, -0.46), (265, 407, 0.55), (392, 258, 0.30)):
+        dz = y - offset
+        fade = np.maximum(0.0, 1.0 - (dz / 100.0) ** 2)
+        distance = np.abs(x - center - slope * dz - 0.0017 * dz**2) - 16.0
+        asphalt -= 12.0 * fade * np.exp(-(distance / 4.5) ** 2)
+
+    edge = np.minimum(x, size - 1 - x)
+    asphalt -= 14.0 * np.exp(-np.maximum(edge - 38, 0) / 20)
+    rgb = np.array([61, 68, 78]) + asphalt[..., None]
+    paint = np.clip(0.98 + 0.03 * aggregate, 0.54, 1.0)
+    dash = ((y + 7) % 256 < 104) & (np.abs(x - 255.5) < 3.0)
+    shoulder = (edge >= 43) & (edge < 49)
+    for mask, pigment in ((dash, [199, 191, 167]), (shoulder, [225, 218, 197])):
+        coverage = (mask * paint)[..., None]
+        rgb = rgb * (1.0 - coverage) + coverage * pigment
+
+    # Two opposing kerbs share the same profile, but drains and scuffs are staggered.
+    for side, channel in enumerate((rgb[:, :41], rgb[:, -41:][:, ::-1])):
+        block = (6 * y // size) % 2
+        slab = np.where(block, [215, 206, 186], [196, 63, 46])
+        face = np.interp(np.arange(41), [0, 7, 11, 14, 30, 33, 36, 40],
+                         [0.57, 0.88, 1.07, 1.02, 0.96, 0.83, 0.62, 0.50])
+        seam = (6 * y) % size
+        groove = np.where(seam < 10, 0.61, np.where(seam < 18, 1.11, 1.0))
+        rib = np.where(y % 16 == 8, 0.89, 1.0)
+        channel[:] = slab[:, None, :] * (groove * rib * face)[..., None]
+        channel[:, 35:] = [42, 48, 56]
+        channel[:, 36:38] = [69, 73, 77]
+        channel[:, :8] = [48, 56, 66]
+        channel[:, 7:9] = [121, 119, 111]
+        offset = 148 + side * 161
+        channel[offset:offset + 37, :8] = [97, 102, 111]
+        for slot in range(offset + 2, offset + 35, 4):
+            channel[slot:slot + 2, 1:7] = [34, 38, 46]
+        channel += rng.integers(-5, 6, (size, 41, 1))
+    road = np.full((size, size, 4), 255, dtype=np.uint8)
+    road[..., :3] = np.clip(rgb, 0, 255).astype(np.uint8)
     write_png_rgba(path, road)
 
 
@@ -551,7 +610,7 @@ class Kit:
 
 
 # ----------------------------------------------------------------- blocks
-def qilou(k, W, D, arcade_h, floors, floor_h, bays, body, trim, win_tiles, shop_tiles, sign_h, vsign, balcony_floors,
+def qilou(k, W, D, arcade_h, floors, floor_h, bays, body, trim, windows, shop_tile, canopy, vsign, balcony_floors,
           gable=True):
     """Lingnan/Shanghai arcade street house (qilou): colonnade at street level, floors above."""
     x0, x1 = -W / 2, W / 2
@@ -559,37 +618,45 @@ def qilou(k, W, D, arcade_h, floors, floor_h, bays, body, trim, win_tiles, shop_
     deep = 2.2                     # arcade depth
     top = arcade_h + floors * floor_h
     bw = W / bays
-    # upper mass (front face tiled with windows), sits on the colonnade
-    k.box((0, (yf + yb) / 2, (arcade_h + top) / 2), (W, D, top - arcade_h), body, top=True, bottom=False, sides="enw")
+    # Wrap the masonry tile around the upper storeys. The road shows the side
+    # walls at grazing angles for longer than it shows the front.
+    k.box((0, 0, (arcade_h + top) / 2), (W, D, top - arcade_h), body,
+          tiles={"e": (windows[0], 3, floors), "w": (windows[0], 3, floors),
+                 "n": (windows[0], bays, floors)}, sides="enw")
     for i in range(bays):
         for f in range(floors):
             xa, xb = x0 + i * bw, x0 + (i + 1) * bw
             za, zb = arcade_h + f * floor_h, arcade_h + (f + 1) * floor_h
-            k.quad_tile((xa, yf, za), (xb, yf, za), (xb, yf, zb), (xa, yf, zb), win_tiles[(i + f * 2) % len(win_tiles)])
-    # side windows on the upper floors (proud quads over the plain plaster)
-    for f in range(floors):
-        za, zb = arcade_h + f * floor_h + 0.35, arcade_h + (f + 1) * floor_h - 0.25
-        for yc in (-D / 6, D / 4):
-            w2 = 0.75
-            k.quad_tile((x1 + 0.04, yc - w2, za), (x1 + 0.04, yc + w2, za), (x1 + 0.04, yc + w2, zb), (x1 + 0.04, yc - w2, zb), win_tiles[(f + 1) % len(win_tiles)])
-            k.quad_tile((x0 - 0.04, yc + w2, za), (x0 - 0.04, yc - w2, za), (x0 - 0.04, yc - w2, zb), (x0 - 0.04, yc + w2, zb), win_tiles[f % len(win_tiles)])
+            pane = windows[1] if (i + 2 * f) % 5 == 1 else windows[0]
+            k.quad_tile((xa, yf, za), (xb, yf, za), (xb, yf, zb), (xa, yf, zb), pane)
     # soffit over the arcade (dark, occluded)
     k.face([(x0, yf + deep, arcade_h), (x1, yf + deep, arcade_h), (x1, yf, arcade_h), (x0, yf, arcade_h)], body, shade=0.0)
     # ground floor: back wall shopfronts + side walls of the arcade
     yr = yf + deep
     for i in range(bays):  # shopfront glazing on the arcade back wall
         xa, xb = x0 + i * bw, x0 + (i + 1) * bw
-        k.quad_tile((xa, yr, 0), (xb, yr, 0), (xb, yr, arcade_h * 0.86), (xa, yr, arcade_h * 0.86), shop_tiles[i % len(shop_tiles)])
+        k.quad_tile((xa, yr, 0), (xb, yr, 0), (xb, yr, arcade_h * 0.86), (xa, yr, arcade_h * 0.86), shop_tile)
         k.face([(xa, yr, arcade_h * 0.86), (xb, yr, arcade_h * 0.86), (xb, yr, arcade_h), (xa, yr, arcade_h)], trim, shade=0.25)
-    k.box((0, (yr + yb) / 2, arcade_h / 2), (W, yb - yr, arcade_h), body, top=False, sides="enw")
+    k.box((0, (yr + yb) / 2, arcade_h / 2), (W, yb - yr, arcade_h), "stone",
+          top=False, sides="enw", tiles={"e": (shop_tile, 2, 1), "w": (shop_tile, 2, 1)})
     # colonnade: square columns with capitals and bases
     for i in range(bays + 1):
         cx = x0 + 0.35 + i * (W - 0.7) / bays
         k.box((cx, yf + 0.35, arcade_h / 2), (0.62, 0.62, arcade_h), body, top=False)
-        k.box((cx, yf + 0.35, arcade_h - 0.18), (0.82, 0.82, 0.36), trim, top=False, bottom=True)
-        k.box((cx, yf + 0.35, 0.2), (0.78, 0.78, 0.4), "stone", top=True)
+        k.box((cx, yf + 0.35, 0.32), (0.78, 0.78, 0.64), "iron", sides="sew")
     # beam / fascia over the colonnade + horizontal shop sign
     k.box((0, yf - 0.08, arcade_h + 0.25), (W + 0.1, 0.16, 0.5), trim, top=True, bottom=True)
+    # Broad striped awning with a parallel deep shadow under the fabric.
+    eave = yf - 1.05
+    edge = arcade_h - 0.63
+    k.quad_tile((x0, eave, edge), (x1, eave, edge), (x1, yf, arcade_h), (x0, yf, arcade_h), canopy, n=bays)
+    k.face([(x0, yf, arcade_h - 0.03), (x1, yf, arcade_h - 0.03),
+            (x1, eave, edge - 0.03), (x0, eave, edge - 0.03)], "iron", shade=0.2)
+    trim_color = "awning_jade" if canopy == "jade_canvas" else "awning_vermilion"
+    k.box((0, eave, edge - 0.13), (W, 0.14, 0.28), trim_color, top=False, sides="sew")
+    for x in (x0, x1):
+        points = [(x, eave, edge), (x, yf, arcade_h), (x, yf, edge - 0.27), (x, eave, edge - 0.27)]
+        k.face(points if x == x0 else points[::-1], trim_color)
     # pilasters between window bays and floor bands
     for i in range(bays + 1):
         px = x0 + i * bw
@@ -610,29 +677,29 @@ def qilou(k, W, D, arcade_h, floors, floor_h, bays, body, trim, win_tiles, shop_
                    [(sx, yf - 0.9, zb + 0.16), (sx, yf, zb + 0.16), (sx, yf, zb + 1.1), (sx, yf - 0.9, zb + 1.1)], trim, shade=0.8)
     # cornice + parapet with an ornamental arched gable (qilou "female wall")
     k.box((0, 0, top + 0.15), (W + 0.5, D + 0.5, 0.3), trim, top=True, bottom=True)
-    par_h = 1.0
+    par_h = 0.76
     if gable:
         arc = [(-1.6 + 3.2 * (1 - math.cos(a)) / 2, par_h + 1.5 * math.sin(a)) for a in np.linspace(0, math.pi, 7)]
         poly = [(x0, 0.0), (x1, 0.0), (x1, par_h)] + [(1.6, par_h)] + [(x, z) for (x, z) in reversed(arc)][1:-1] + [(-1.6, par_h), (x0, par_h)]
         k.prism_y([(x, top + 0.3 + z) for (x, z) in poly], yf - 0.05, yf + 0.3, trim)
     else:
         k.box((0, yf + 0.12, top + 0.3 + par_h / 2), (W, 0.35, par_h), trim)
-    k.box((x0 + 0.15, 0, top + 0.3 + 0.45), (0.3, D - 0.4, 0.9), trim, top=True, sides="nsew")
-    k.box((x1 - 0.15, 0, top + 0.3 + 0.45), (0.3, D - 0.4, 0.9), trim, top=True, sides="nsew")
-    k.box((0, yb - 0.15, top + 0.3 + 0.45), (W - 0.6, 0.3, 0.9), trim, top=True, sides="nsew")
+    for side in (-1, 1):
+        k.box((side * (x1 - 0.15), 0, top + 0.3 + par_h * 0.5),
+              (0.3, D - 0.4, par_h), trim, sides="ew")
     # vertical hanging sign perpendicular to the facade (reads while driving along the street)
     if vsign:
         vx = x1 - 0.9 if vsign[1] > 0 else x0 + 0.9
-        k.board((vx, yf - 0.7, arcade_h + 2.6), 1.0, 3.6, 0.18, vsign[0], axis="x", ramp=trim)
-        k.box((vx, yf - 0.35, arcade_h + 4.5), (0.1, 0.7, 0.1), "steel")
+        k.board((vx, yf - 0.94, arcade_h + 2.45), 1.05, 3.45, 0.18, vsign[0], axis="x", ramp="iron")
+        k.box((vx, yf - 0.57, arcade_h + 4.27), (0.12, 1.14, 0.18), "iron")
     return top
 
 
 def build_street_low_a(k):
-    top = qilou(k, W=10.0, D=8.0, arcade_h=4.0, floors=2, floor_h=3.2, bays=3, body="mint", trim="cream",
-                win_tiles=["win_a", "win_b", "win_a"], shop_tiles=["shop_a", "shop_b", "shop_a"],
-                sign_h=0.9, vsign=("sign_tea", 1), balcony_floors=[1])
-    k.board((-0.5, -4.26, 4.25), 5.2, 0.9, 0.2, "sign_shop")
+    top = qilou(k, W=10.0, D=8.0, arcade_h=4.0, floors=2, floor_h=3.2, bays=3, body="cream", trim="cream",
+                windows=("stone_window", "stone_lit"), shop_tile="shop_a", canopy="jade_canvas",
+                vsign=("sign_tea", 1), balcony_floors=[1])
+    k.board((-0.5, -4.26, 4.36), 5.2, 0.99, 0.2, "sign_shop", ramp="brass", both=False)
     # roof: water tank on a stand + AC box
     k.cyl((2.4, 1.5, top + 0.3), 0.15, 1.0, "steel", segs=4, top=False)
     k.cyl((2.4, 1.5, top + 1.3), 0.95, 1.6, "tank", segs=8)
@@ -641,19 +708,48 @@ def build_street_low_a(k):
 
 def build_street_low_b(k):
     top = qilou(k, W=10.8, D=8.4, arcade_h=4.0, floors=3, floor_h=3.0, bays=4, body="pink", trim="white",
-                win_tiles=["win_c", "win_b", "win_a", "win_c"], shop_tiles=["shop_b", "shop_a"],
-                sign_h=0.9, vsign=("sign_rest", -1), balcony_floors=[1, 2], gable=False)
-    k.board((2.2, -4.46, 4.25), 5.0, 0.9, 0.2, "sign_pharm")
-    k.board((-3.0, -4.46, 4.25), 3.6, 0.9, 0.2, "sign_noodle")
-    # AC units hanging under some windows
-    for (x, z) in ((-4.0, 5.2), (1.35, 8.2), (4.05, 11.2)):
-        k.box((x, -4.55, z), (0.9, 0.5, 0.6), "white", tiles={"s": ("ac", 1, 1)})
-    # rooftop neon billboard on a steel frame
+                windows=("brick_window", "brick_lit"), shop_tile="shop_b", canopy="red_canvas",
+                vsign=("sign_rest", -1), balcony_floors=[1, 2], gable=False)
+    k.board((0, -4.46, 4.39), 5.8, 1.0, 0.2, "sign_noodle", ramp="brass", both=False)
+    # Rooftop ferry poster on a steel frame.
     for x in (-3.4, 3.4):
         k.box((x, 1.0, top + 1.5), (0.25, 0.25, 3.0), "steel", top=False)
         k.box((x, 1.35, top + 1.5), (0.18, 0.5, 0.18), "steel", top=False)
-    k.board((0, 1.0, top + 4.2), 8.6, 4.2, 0.35, "billboard", ramp="navy")
-    k.box((0, 1.0, top + 6.42), (8.9, 0.5, 0.2), "steel", bottom=True)
+    k.board((0, 1.0, top + 3.32), 7.6, 3.45, 0.35, "billboard", ramp="iron")
+    k.box((0, 1.0, top + 5.12), (7.8, 0.5, 0.16), "steel", bottom=True)
+
+
+def build_street_low_c(k):
+    """An Art Deco cinema with a stepped crown and a projecting blade sign."""
+    # The lobby is set back under the broad marquee. Continue the glazing
+    # around the corners so the ground floor reads from the chase camera.
+    k.box((0, 0.5, 1.75), (10.0, 7.0, 3.5), "iron", top=False, tiles={
+        "s": ("shop_a", 3, 1), "w": ("shop_a", 2, 1), "e": ("shop_a", 2, 1),
+    })
+    k.box((0, 0, 7.45), (10.0, 8.0, 7.9), "slate", bottom=True, tiles={
+        "e": ("curtain_b", 2, 2), "w": ("curtain_b", 2, 2), "n": ("curtain_b", 2, 2),
+    })
+    for side in (-1, 1):
+        k.box((side * 4.60, -3.52, 1.75), (0.80, 1.16, 3.5), "stone", top=False)
+        k.box((side * 3.33, -4.11, 7.30), (2.57, 0.27, 5.9), "glass",
+              sides="sew", tiles={"s": ("curtain_b", 1, 2)})
+        for z in (5.20, 7.10, 9.0):
+            k.box((side * 3.34, -4.31, z), (3.50, 0.22, 0.17), "brass",
+                  sides="sew", bottom=True)
+    # Embossed central fin and graduated shoulders.
+    for extent, height, front, color in [
+        (10.48, 0.42, 11.64, "cream"),
+        (7.45, 0.63, 12.13, "slate"),
+        (5.31, 0.48, 12.65, "brass"),
+    ]:
+        k.box((0, 0, front), (extent, 8.24, height), color, top=True)
+    k.box((0, -3.87, 8.72), (3.51, 1.27, 9.95), "cream", sides="sew")
+    for dx in (-1.38, 1.38):
+        k.box((dx, -4.59, 8.82), (0.36, 0.21, 9.28), "brass", sides="sew")
+    k.board((0, -4.65, 8.71), 1.78, 6.75, 0.22, "signal_tower", both=False)
+    k.box((0, -4.6, 3.76), (10.52, 2.42, 0.89), "iron", bottom=True,
+          tiles={"e": ("marquee", 1, 1), "w": ("marquee", 1, 1), "s": ("marquee", 2, 1)})
+    k.box((0, -4.60, 4.31), (10.81, 2.55, 0.19), "brass", sides="sew")
 
 
 def tower_shaft(k, w, d, z0, z1, tname, cols, rows, frame="silver"):
@@ -853,6 +949,7 @@ def build_coin(k):
 BLOCKS = [
     ("street_low_a", build_street_low_a, 8.0),
     ("street_low_b", build_street_low_b, 8.0),
+    ("street_low_c", build_street_low_c, 9.0),
     ("tower_glass_a", build_tower_glass_a, 14.0),
     ("tower_glass_b", build_tower_glass_b, 14.0),
     ("tower_pearl", build_tower_pearl, 20.0),
