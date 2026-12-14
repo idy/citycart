@@ -490,4 +490,5 @@ def main():
             print(f"      {o.name:24s} {L.tri_count([o]):5d}")
 
 
-main()
+if __name__ == "__main__":
+    main()

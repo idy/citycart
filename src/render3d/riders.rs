@@ -44,11 +44,24 @@ pub(super) fn rivals(dir: &Path, bicycle: bool) -> Result<Vec<CpuMesh>, String> 
 
 impl Riders {
     pub fn load(dir: &Path) -> Result<Self, String> {
+        // Portrait layers occupy the lower part of this single atlas. Race
+        // models still refer to the original 1672 x 941 painting at the top.
+        let atlas = load_texture_file(&dir.join("portraits.png")).ok_or("missing portrait atlas")?;
+        let race_height = 941.0 / atlas.tex.height as f32;
         let upload = |suffix| -> Result<Vec<EquippedRider>, String> {
             load_poses(dir, suffix)?
                 .into_iter()
                 .enumerate()
-                .map(|(idx, mesh)| EquippedRider::load(mesh, suffix.starts_with("_bike"), idx))
+                .map(|(idx, mut mesh)| {
+                    if matches!(suffix, "" | "_bike") {
+                        for uv in &mut mesh.texcoords {
+                            if uv[0] >= 0.0 {
+                                uv[1] *= race_height;
+                            }
+                        }
+                    }
+                    EquippedRider::load(mesh, suffix.starts_with("_bike"), idx)
+                })
                 .collect()
         };
         // One static indexed mesh, one contiguous range per phase. No writes
@@ -76,7 +89,7 @@ impl Riders {
             backdrop.colors[len - 2..].fill(to);
         }
         Ok(Self {
-            atlas: load_texture_file(&dir.join("racers.png")).ok_or("missing racer atlas")?,
+            atlas,
             studio: upload("_studio")?,
             backdrop: backdrop.upload().ok_or("could not load portrait backdrop")?,
             seated: upload("")?,

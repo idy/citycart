@@ -515,28 +515,22 @@ class Racer:
         )
 
     def export(self, path):
-        L.reset()
         if self.close:
-            portrait = Portrait(self)
-            if self.studio:
-                build_jacket(self, portrait.cx, portrait.cy, portrait.size)
-            else:
-                build_suit(self, self.suit, self.scarf)
-            portrait.build()
+            raise ValueError("Close poses share an atlas. Use collect_drivers.build_runtime instead.")
+        L.reset()
+        build_suit(self, self.suit, self.scarf)
+        if self.small:
+            self.distant()
         else:
-            build_suit(self, self.suit, self.scarf)
-            if self.small:
-                self.distant()
-            else:
-                Portrait(self).skull()
-            self.cap()
-            if not self.small:
-                self.temples()
-            getattr(self, self.name)()
+            Portrait(self).skull()
+        self.cap()
+        if not self.small:
+            self.temples()
+        getattr(self, self.name)()
         bake(self)
         L.join(self.name, self.parts)
         tris = L.tri_count()
-        limit = 340 if self.small else 15000 if self.studio else 14000 if self.close else 1800
+        limit = 340 if self.small else 1800
         if tris > limit:
             raise ValueError(f"{path}: {tris} triangles exceed budget of {limit}")
         size = L.export_glb(path)
@@ -546,9 +540,12 @@ class Racer:
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     out = argv[0] if argv else os.path.join(L.ASSETS, "vehicles", "common")
+    from pathlib import Path
+    from collect_drivers import build_runtime
+
+    build_runtime(Path(out).resolve())
     for name in TEAMS:
-        Racer(name, False, "_studio").export(os.path.join(out, name + "_studio.glb"))
         for bike in (False, True):
-            for lod in ("_close", "", "_ai"):
+            for lod in ("", "_ai"):
                 file = name + ("_bike" if bike else "") + lod + ".glb"
                 Racer(name, bike, lod).export(os.path.join(out, file))

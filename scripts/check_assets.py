@@ -178,14 +178,19 @@ for toml_path in sorted(veh_dir.glob("*/vehicle.toml")):
 if v_count < 2:
     fail(f"expected at least 2 seed vehicles, found {v_count}")
 
-# A single front-view painting supplies the UVs for all drivers.
+# Keep the source artwork. The runtime atlas adds RGBA cutouts underneath.
 atlas = veh_dir / "common" / "racers.png"
 if not atlas.is_file() or atlas.read_bytes()[:24] != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 1672, 941):
     fail("racers.png must be the 1672x941 artwork used to register the faces")
+portrait = atlas.with_name("portraits.png")
+if not portrait.is_file() or portrait.read_bytes()[:26] != (
+    b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">IIBB", 1672, 1965, 8, 6)
+):
+    fail("portraits.png must be a 1672x1965 RGBA atlas with the original painting above the head layers")
 
-def check_jaw(path, doc, bike, close):
+def check_jaw(path, doc, bike):
     """A split normal, UV or colour creates two GLB vertices at the same jaw point."""
-    rows = face_form("close" if close else "race")[0][1:-1]
+    rows = face_form("race")[0][1:-1]
     contour = list(rows[-1])  # Bottom edge of the chin fan.
     for row in rows:
         if row[0][1] >= 65:
@@ -214,8 +219,51 @@ def check_jaw(path, doc, bike, close):
         fail(f"{path.name} has {broken} split or missing jaw vertices")
 
 
+def check_portrait(path, doc, bike, reference):
+    """Compare every posed face corner relative to its seat, including the UV layers."""
+    parts = [part for mesh in doc["meshes"] for part in mesh["primitives"]]
+    if len(parts) != 1 or parts[0].get("targets") or doc.get("images"):
+        fail(f"{path.name} should have one static primitive using only the shared atlas")
+        return
+    part = parts[0]
+    attrs = part["attributes"]
+    if "TEXCOORD_0" not in attrs or "indices" not in part:
+        fail(f"{path.name} requires indexed geometry and a UV map")
+        return
+    raw = path.read_bytes()
+    binary = 28 + struct.unpack_from("<I", raw, 12)[0]
+
+    def read(index, fmt):
+        accessor = doc["accessors"][index]
+        view = doc["bufferViews"][accessor["bufferView"]]
+        start = binary + view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+        stride = view.get("byteStride", struct.calcsize(fmt))
+        return [struct.unpack_from(fmt, raw, start + stride * i) for i in range(accessor["count"])]
+
+    positions = read(attrs["POSITION"], "<3f")
+    uv = read(attrs["TEXCOORD_0"], "<2f")
+    ctype = doc["accessors"][part["indices"]]["componentType"]
+    indices = read(part["indices"], {5121: "<B", 5123: "<H", 5125: "<I"}[ctype])
+    _, forward, height = head_pivot(bike)
+    corners = []
+    for (i,) in indices:
+        u, v = uv[i]
+        if u >= 0 and v > 941 / 1965:
+            x, y, z = positions[i]
+            corners.append((x, y - height, z + forward, u, v))
+    # VRoid face, eyes, inner mouth and ears (3158) plus the scalp (226).
+    if len(corners) != 3384 * 3:
+        fail(f"{path.name} lost face geometry or texture layers ({len(corners)} corners)")
+    if reference and (len(reference) != len(corners) or any(
+        math.dist(a, b) > 0.00001 for a, b in zip(reference, corners, strict=True)
+    )):
+        fail(f"{path.name} head differs from the seated pose")
+    return corners
+
+
 # The studio bust shares its head with both riding poses.
 for driver in ("blaze", "sprout", "aya", "rin"):
+    reference_head = None
     for pose in ("", "_bike", "_studio"):
         levels = (("", 15000),) if pose == "_studio" else (("", 1800), ("_ai", 340), ("_close", 14000))
         for lod, limit in levels:
@@ -224,8 +272,12 @@ for driver in ("blaze", "sprout", "aya", "rin"):
                 fail(f"missing {path.relative_to(ROOT)}")
                 continue
             driver_asset = parse_glb(path)
-            if lod != "_ai":
-                check_jaw(path, driver_asset["doc"], pose == "_bike", pose == "_studio" or lod == "_close")
+            if pose == "_studio" or lod == "_close":
+                head = check_portrait(path, driver_asset["doc"], pose == "_bike", reference_head)
+                if reference_head is None:
+                    reference_head = head
+            elif lod != "_ai":
+                check_jaw(path, driver_asset["doc"], pose == "_bike")
             count = driver_asset["tris"]
             for mesh in driver_asset["doc"]["meshes"]:
                 for part in mesh["primitives"]:

@@ -81,8 +81,9 @@ def build_jacket(r, center_x, center_y, scale):
                 # the final opaque colour row, without sampling the sky.
                 v = min(751.5, y)
                 if neck:
-                    u = center_x + dx * 0.35
-                    v = max(576, min(580, y))
+                    # A uniform skin material keeps the zipper and scarf
+                    # paint off the neck, especially in a side view.
+                    u = v = -1
                 elif label == "Sleeve" and r.name == "rin" and axis < cx:
                     # Avoid the dark ink contour folded onto the shoulder.
                     u = max(u, 1306 - 0.14 * (v - 684))
@@ -116,13 +117,14 @@ def build_jacket(r, center_x, center_y, scale):
     loft(
         "Neck",
         [
-            (519, center_x, 34, 8, 31),
+            (451, center_x, 32, 14, 34),
+            (500, center_x, 35, 12, 33),
             (551, center_x, 36, 8, 34),
             (588, center_x, 34, 8, 34),
             (617, center_x, 41, 7, 38),
         ],
-        skin,
-        14,
+        "ivory",
+        18,
         True,
     )
 
@@ -168,9 +170,9 @@ def build_jacket(r, center_x, center_y, scale):
         loft(
             "Standing collar",
             [
-                (563, cx, outer - 22, -31, 45),
-                (571, cx, outer, -27, 54),
-                (586, cx, outer - 6, -20, 58),
+                (563, cx, outer - 22, -43, 45),
+                (571, cx, outer, -43, 54),
+                (586, cx, outer - 6, -33, 58),
                 (624, cx, outer - 20, -14, 57),
                 (642, cx, outer - 16, -10, 49),
             ],

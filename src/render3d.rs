@@ -115,6 +115,12 @@ void main() {
     vec4 tex = texture2D(texture0, vUV, mipBias);
     // Negative U marks the vertex-coloured return faces and the racing suit.
     if (portrait > 0.0 && vUV.x < 0.0) tex = vec4(1.0);
+    // Eye paint and lashes are separate curved layers in the same indexed
+    // mesh. Reject their empty texels before they can cover the iris or face.
+    if (portrait > 0.5) {
+        if (tex.a < 0.36) discard;
+        tex.a = 1.0;
+    }
     vec3 lit = tex.rgb * vCol.rgb * vLight + vRim;
     float shadow = 0.0;
     if (vShadow.z < 1.0) {

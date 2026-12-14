@@ -43,7 +43,8 @@ def import_glb(path):
     bpy.ops.import_scene.gltf(filepath=path)
     new = [o for o in bpy.data.objects if o not in before]
     # Runtime GLBs share a single atlas stored next to the meshes.
-    sheet = os.path.join(os.path.dirname(path), "racers.png")
+    close = str(path).endswith(("_studio.glb", "_close.glb"))
+    sheet = os.path.join(os.path.dirname(path), "portraits.png" if close else "racers.png")
     if os.path.isfile(sheet):
         sys.dont_write_bytecode = True
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

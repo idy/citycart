@@ -349,15 +349,16 @@ class Portrait:
             (357, 130, 139),
             (419, 135, 146),
             (463, 124, 142),
-            (484, 112, 112),
-            (502, 84, 74),
-            (512, 60, 46),
+            (484, 114, 129),
+            (508, 103, 106),
+            (527, 87, 78),
+            (540, 58, 45),
         ]:
             row = []
             for i in range(17):
                 a = 1.34 + (tau - 2 * 1.34) * i / 16
                 drop = max(0, (y - 445) / 84)
-                h = y - drop * (38 * sin(a) ** 4 + 6 * cos(7 * a))
+                h = y - drop * (37 * sin(a) ** 4 + 6 * cos(7 * a))
                 tx, ty = self.swatch(0.48 + 0.28 * cos(i * 2.3), min(1, 0.62 + (y - 290) / 610))
                 row.append((self.cx + width * sin(a), h, cos(a) * deep - 9, tx, ty))
             under.append(row)
@@ -452,6 +453,20 @@ class Portrait:
                 if self.r.name == "blaze" and turn and len(key) > 3 and h < 191:
                     tx = 212
                     ty = 151 + width * 2.2
+                # On the head with separate eyes, the painted eyebrow and
+                # lash shouldn't be projected onto the tip of the fringe.
+                if not turn and len(key) == 3 and keys[-1][0] >= 425:
+                    offset = sum(keys[-1][1:3]) * 0.5 - self.cx
+                    if keys[0][0] < 285 and -100 < offset < 26 and self.r.name != "blaze":
+                        # Keep the root and its glints, remap only the tip.
+                        t = max(0, (h - 305) / (keys[-1][0] - 305))
+                        y -= (38 if offset < -48 else 16) * t ** 1.6
+                        ty -= t * (keys[-1][0] - 374)
+                        tx += t * ({"aya": 1031, "sprout": 587, "rin": 1462}[self.r.name]
+                                   + width * 10 - tx)
+                    elif self.r.name in ("sprout", "rin") and abs(offset) > 91:
+                        # Side locks cross the outline of the ear in the painting.
+                        tx, ty = self.swatch(0.5 + width * 0.37, 0.1 + 0.89*j/(len(rows)-1))
                 face.append((x, y, center + depth + volume, tx, ty))
                 reverse.append((x, y, center + depth - volume * 1.7, tx, ty))
             front.append(face)
