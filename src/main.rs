@@ -12,12 +12,15 @@
 //! - `CITYCART_CAPTURE=FILE.png` + `CITYCART_SCENE=title|modes|grid|race|boost|impact|lab|lab-drift|garage|style|dealer|rush|f1|license|pause|result|stamp`:
 //!   render one deterministic hidden-window frame to PNG and exit.
 //! - `CITYCART_BODY_KIT=aurora|gale|blaze`: select a body for hidden captures and profiling.
+//! - `CITYCART_TRACK=<circuit id>` selects captures and profiling. Scene `survey` exports 24 centre and 12 track-edge views.
 //! - `CITYCART_PROFILE_FRAMES=N`: benchmark N autopilot race frames and print 3D stats.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![allow(dead_code)]
 
 mod audio;
+mod bench;
+mod cups;
 mod economy;
 mod glb;
 mod input;
@@ -140,7 +143,7 @@ fn run_check_install() {
     );
 }
 
-fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
+fn setup_capture_scene(app: &mut App, scene: &str, track_id: &str) -> u32 {
     // Captures show screens after their entrance animations have finished.
     app.screen_t = 5.0;
     app.focus_t = 5.0;
@@ -157,8 +160,45 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
             app.orbit_yaw = 0.58;
             app.title_sel = 0;
         }
+        "cups" => {
+            app.mode_sel=6;
+            app.screen=Screen::Modes;
+            app.cup_sel=std::env::var("CITYCART_CUP").ok()
+                .and_then(|id|app.reg.cups.iter().position(|c|c.id==id)).unwrap_or(0);
+            return 1;
+        }
+        "fly"|"landing"=>{
+            app.start_race(RaceMode::TimeAttack,track_id,None,None);
+            let sim=app.sim.as_mut().expect("time trial");
+            sim.countdown_t=0.;
+            let lip=sim.track_def.jumps.first().expect("course has no takeoff")[0]*sim.track.total_len;
+            let s=lip-15.;
+            let seg=sim.track.sample(s);
+            let racer=&mut sim.racers[0];
+            racer.s=s;
+            racer.seg_hint=(s/sim.track.seg_step) as usize;
+            racer.pos=seg.pos;
+            racer.heading=seg.fwd.x.atan2(seg.fwd.z);
+            racer.visual_yaw=racer.heading;
+            racer.speed=44.;
+            racer.launch_checked=true;
+            sim.novice_assist=false;
+            for _ in 0..420 {
+                let mut input=sim.autopilot_input(0);
+                if sim.player().flight.airborne {input.throttle=false;}
+                if sim.player().flight.window>0. {input.throttle=true;}
+                sim.step(input,&app.reg);
+                if scene=="fly" && sim.player().flight.airborne && sim.player().flight.pitch()>0. {return 1;}
+                if scene=="landing" && matches!(sim.player().last_tech,Some((Technique::LandingBoost,_))) {return 4;}
+            }
+            panic!("jump not traversed at {lip}");
+        }
+        "survey" | "point" => {
+            app.start_race(RaceMode::TimeAttack, track_id, None, None);
+            return if scene=="point"{1}else{bench::VIEWS};
+        }
         "grid" => {
-            app.start_race(RaceMode::StreetRace, "shanghai_bund", None, None);
+            app.start_race(RaceMode::StreetRace, track_id, None, None);
             return 4;
         }
         "lab" | "lab-drift" => {
@@ -178,7 +218,7 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
             return 4;
         }
         "boost" | "impact" => {
-            app.start_race(RaceMode::StreetRace, "shanghai_bund", None, None);
+            app.start_race(RaceMode::StreetRace, track_id, None, None);
             if let Some(sim) = &mut app.sim {
                 sim.countdown_t = 0.0;
                 for _ in 0..155 {
@@ -214,7 +254,7 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
             let _ = app.save.buy_vehicle(&tofu);
             app.save.active_kart_mut().upgrades.engine = 3;
             app.save.active_kart_mut().upgrades.ecu = 3;
-            app.start_race(RaceMode::StreetRace, "shanghai_bund", None, None);
+            app.start_race(RaceMode::StreetRace, track_id, None, None);
             if let Some(sim) = &mut app.sim {
                 sim.countdown_t = 0.0;
                 for _ in 0..300 {
@@ -282,9 +322,9 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
                 for id in ["l3_1", "l3_2"] {
                     app.save.passed_exams.insert(id.to_string());
                 }
-                app.start_race(RaceMode::TimeAttack, "shanghai_bund", Some("l3_3"), None);
+                app.start_race(RaceMode::TimeAttack, track_id, Some("l3_3"), None);
             } else {
-                app.start_race(RaceMode::Knockout, "shanghai_bund", None, None);
+                app.start_race(RaceMode::Knockout, track_id, None, None);
             }
             if let Some(sim) = &mut app.sim {
                 sim.countdown_t = 0.0;
@@ -315,7 +355,7 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
             return 4;
         }
         "rush" => {
-            app.start_race(RaceMode::CheckpointRush, "shanghai_bund", None, None);
+            app.start_race(RaceMode::CheckpointRush, track_id, None, None);
             if let Some(sim) = &mut app.sim {
                 sim.countdown_t = 0.0;
                 for _ in 0..320 {
@@ -335,7 +375,7 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
             let _ = app.save.earn_coins(2500);
             let _ = app.save.buy_vehicle(&tofu);
             app.save.license = LicenseTier::L1;
-            app.start_race(RaceMode::CityF1GP, "shanghai_bund", None, None);
+            app.start_race(RaceMode::CityF1GP, track_id, None, None);
             if let Some(sim) = &mut app.sim {
                 // Jump straight into 4-lap Grand Prix pack racing right on the Bund DRS straight!
                 sim.countdown_t = 0.0;
@@ -463,7 +503,7 @@ fn main() {
         unsafe { ffi::CloseWindow() };
         std::process::exit(1);
     });
-    let save = if capture.is_some() {
+    let save = if hidden {
         SaveData::fresh(&reg)
     } else {
         SaveData::load(&reg)
@@ -477,7 +517,8 @@ fn main() {
 
     let mut controls = Controls::new();
     let mut app = App::new(reg, save, audio, r3d);
-    if capture.is_some() {
+    let track_id = if hidden { bench::track(&app) } else {String::new()};
+    if hidden {
         if let Ok(vehicle) = std::env::var("CITYCART_VEHICLE") {
             if let Some(def) = app.reg.vehicles.iter().find(|v| v.id == vehicle) {
                 *app.save.active_kart_mut() = crate::economy::KartInstance::new(app.save.active_uid, def);
@@ -491,6 +532,7 @@ fn main() {
         }
     }
     if hidden {
+        bench::configure(&mut app, &track_id);
         if let Ok(id) = std::env::var("CITYCART_BODY_KIT") {
             let kart = app.save.active_kart_mut();
             let def = app.reg.vehicle(&kart.vehicle_id);
@@ -501,15 +543,9 @@ fn main() {
     }
     app.autopilot = std::env::var("CITYCART_AUTOPILOT").is_ok_and(|v| v == "1") || profile_frames.is_some();
 
-    let mut frames_left = capture.as_ref().map(|_| setup_capture_scene(&mut app, &scene));
+    let mut frames_left = capture.as_ref().map(|_| setup_capture_scene(&mut app, &scene, &track_id));
     if profile_frames.is_some() {
-        // CITYCART_PROFILE_MODE=knockout profiles the v0.2 benchmark race.
-        let mode = if std::env::var("CITYCART_PROFILE_MODE").is_ok_and(|v| v == "knockout") {
-            RaceMode::Knockout
-        } else {
-            RaceMode::StreetRace
-        };
-        app.start_race(mode, "shanghai_bund", None, None);
+        app.start_race(bench::mode(), &track_id, None, None);
         if let Some(sim) = &mut app.sim {
             sim.countdown_t = 0.0;
         }
@@ -521,14 +557,13 @@ fn main() {
     #[cfg(target_os = "emscripten")]
     let mut last_js_screen: Option<(Screen, bool)> = None;
 
-    let mut prof_count = 0usize;
-    let mut prof_draws_sum = 0usize;
-    let mut prof_draws_max = 0usize;
-    let mut prof_tris_sum = 0usize;
-    let mut prof_tris_max = 0usize;
-    let prof_t0 = unsafe { ffi::GetTime() };
+    let mut profile=bench::Profile::default();
+    let mut prof_count=0usize;
+    let survey=scene=="survey" && capture.is_some();
+    let warmup = std::env::var("CITYCART_WARMUP").ok().and_then(|s|s.parse::<usize>().ok()).unwrap_or(0);
 
     while !STOP.load(Ordering::Relaxed) && !unsafe { ffi::WindowShouldClose() } {
+        let frame_start=if profile_frames.is_some(){unsafe {ffi::GetTime()}} else {0.};
         #[cfg(target_os = "emscripten")]
         {
             let next = browser_framebuffer();
@@ -552,7 +587,9 @@ fn main() {
             app.pause_sel = Some(0);
         }
 
-        if capture.is_none() || frames_left.is_some_and(|n| n > 1) {
+        if scene=="point" && capture.is_some(){bench::survey(&mut app,0);} else if survey {
+            bench::survey(&mut app,bench::VIEWS-frames_left.unwrap());
+        } else if capture.is_none() || frames_left.is_some_and(|n| n > 1) {
             app.update(dt, &mut controls);
         }
 
@@ -634,39 +671,39 @@ fn main() {
         ui::letterbox(sw, sh, view);
 
         if let Some(target_n) = profile_frames {
-            prof_count += 1;
-            prof_draws_sum += app.r3d.last_draws;
-            prof_draws_max = prof_draws_max.max(app.r3d.last_draws);
-            prof_tris_sum += app.r3d.last_tris;
-            prof_tris_max = prof_tris_max.max(app.r3d.last_tris);
-            if prof_count >= target_n {
-                let elapsed = (unsafe { ffi::GetTime() } - prof_t0).max(1e-4);
-                println!(
-                    "PROFILE {prof_count} frames: avg_ms={:.2} avg_draws={:.1} max_draws={} avg_tris={} max_tris={}",
-                    (elapsed * 1000.0) / prof_count as f64,
-                    prof_draws_sum as f64 / prof_count as f64,
-                    prof_draws_max,
-                    prof_tris_sum / prof_count,
-                    prof_tris_max
-                );
-                unsafe { ffi::EndDrawing() };
+            let work=unsafe {ffi::GetTime()}-frame_start;
+            unsafe {ffi::EndDrawing()};
+            if prof_count>=warmup {
+                profile.sample(&app,work,unsafe {ffi::GetTime()}-frame_start);
+            }
+            prof_count+=1;
+            if prof_count>=target_n+warmup {
+                profile.report(&track_id,bench::mode());
                 break;
             }
+            continue;
         }
 
         if let (Some(path), Some(rem)) = (&capture, &mut frames_left) {
             *rem -= 1;
-            if *rem == 0 {
+            if survey || *rem == 0 {
+                let output=if survey {
+                    let i=bench::VIEWS-1-*rem;
+                    let sim=app.sim.as_ref().unwrap();
+                    println!("VIEW {track_id} {i:02} s={:.2} lateral={:.2} draws={} tris={}",sim.player().s,sim.player().lateral,app.r3d.last_draws,app.r3d.last_tris);
+                    format!("{path}-{i:02}.png")
+                } else {path.clone()};
                 unsafe {
                     ffi::rlDrawRenderBatchActive();
                     let img = ffi::LoadImageFromScreen();
-                    if let Ok(c) = CString::new(path.as_str()) {
+                    if let Ok(c) = CString::new(output.as_str()) {
                         ffi::ExportImage(img, c.as_ptr());
                     }
                     ffi::UnloadImage(img);
                     ffi::EndDrawing();
                 }
-                break;
+                if *rem==0 {break;}
+                continue;
             }
         }
 

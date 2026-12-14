@@ -71,7 +71,9 @@ const LOBBY_TILES: usize = 5;
 const PAUSE_ITEMS: usize = 8;
 const PAUSE_MUSIC: usize = 3;
 pub(crate) const DRIVER_TAB: usize = 3;
-const GARAGE_TABS: usize = 4;
+mod cosmetics;
+pub(crate) const GEAR_TAB: usize = 4;
+const TAB_ORDER: [usize; 5] = [0, 1, 2, GEAR_TAB, DRIVER_TAB];
 pub(crate) const KIT_ROW: usize = 2;
 
 // This order is shared by the saved selection and both sets of rider poses.
@@ -149,6 +151,8 @@ fn boost_overlay(kind: BoostFxKind) -> (Color, f32, f32) {
 
 fn race_rumble(event: SfxEvent) -> Option<(f32, f32, u32)> {
     Some(match event {
+        SfxEvent::Land => (0.37,0.28,65),
+        SfxEvent::Lift => (0.04,0.15,38),
         SfxEvent::DriftBite => (0.03, 0.18, 38),
         SfxEvent::DriftCut => (0.10, 0.25, 38),
         SfxEvent::MiniBoost => (0.17, 0.26, 52),
@@ -180,8 +184,10 @@ pub struct App {
     pub title_sel: usize,
     pub mode_sel: usize,
     pub track_sel: usize,
+    pub cup_sel: usize,
     pub garage_tab: usize, // 0=Upgrades, 1=Paint/Flame, 2=Dealer/Scrap, 3=Drivers
     pub garage_row: usize,
+    pub gear_closeup: bool,
     pub garage_col: usize,
     pub driver_closeup: bool,
     pub license_sel: usize,
@@ -320,8 +326,10 @@ impl App {
             title_sel: 0,
             mode_sel: 0,
             track_sel,
+            cup_sel: 0,
             garage_tab: 0,
             garage_row: 0,
+            gear_closeup: true,
             garage_col: 0,
             driver_closeup: true,
             license_sel: 0,
@@ -390,10 +398,20 @@ impl App {
         exam_id: Option<&'static str>,
         tour: Option<TourState>,
     ) {
+        if self.reg.find_track(track_id).is_none() {
+            self.notify(format!(
+                "{} · {track_id}",
+                if self.zh() { "缺少赛道" } else { "Missing circuit" }
+            ));
+            return;
+        }
         let mut sim = RaceSession::new(&self.reg, &self.save, mode, track_id, exam_id, tour);
         // A test drive can borrow a preview without writing it to the garage.
         if mode == RaceMode::DriftLab && self.previewing_kit() {
             sim.racers[0].body_kit = self.garage_col;
+        }
+        if mode == RaceMode::DriftLab && self.gear_active() {
+            sim.racers[0].cosmetics = self.gear_preview();
         }
         self.r3d.cam_initialized = false;
         self.r3d.clear_skids();
@@ -428,6 +446,18 @@ impl App {
     }
 
     fn go_race(&mut self, mode: RaceMode, track: &str, exam: Option<&'static str>, tour: Option<TourState>) {
+        let Some(def) = self.reg.find_track(track) else {
+            self.notify(format!(
+                "{} · {track}",
+                if self.zh() { "缺少赛道" } else { "Missing circuit" }
+            ));
+            return;
+        };
+        if self.save.license < def.required_license() && exam.is_none() {
+            self.audio.ui(Ui::Back);
+            self.notify(crate::cups::Block::License(def.required_license()).label(self.zh()));
+            return;
+        }
         self.go(Pending::Race {
             mode,
             track: track.to_string(),
@@ -606,6 +636,19 @@ impl App {
         }
     }
 
+    fn start_cup(&mut self, index: usize) {
+        match self.reg.cups[index].resume(&self.reg, &self.save) {
+            Ok(tour) => {
+                let track = tour.station().track.clone();
+                self.go_race(RaceMode::Tournament, &track, None, Some(tour));
+            }
+            Err(reason) => {
+                self.audio.ui(Ui::Back);
+                self.notify(reason.label(self.zh()));
+            }
+        }
+    }
+
     fn update_modes(&mut self, c: &Controls) {
         let n = RaceMode::ALL.len();
         if c.nav(Button::Up) {
@@ -617,14 +660,28 @@ impl App {
             self.moved();
         }
         let mode = RaceMode::ALL[self.mode_sel];
-        let tracks = self.reg.tracks.iter().take_while(|track| !track.is_lab).count();
-        if mode != RaceMode::DriftLab && tracks > 1 {
-            if c.nav(Button::Left) || c.pressed(Button::L1) {
-                self.track_sel = (self.track_sel + tracks - 1) % tracks;
-                self.moved();
+        let cup = mode == RaceMode::Tournament;
+        if mode != RaceMode::DriftLab {
+            let (selection, count) = if cup {
+                (&mut self.cup_sel, self.reg.cups.len())
+            } else {
+                (
+                    &mut self.track_sel,
+                    self.reg.tracks.iter().take_while(|track| !track.is_lab).count(),
+                )
+            };
+            if count > 1 {
+                if c.nav(Button::Left) || c.pressed(Button::L1) {
+                    *selection = (*selection + count - 1) % count;
+                    self.moved();
+                } else if c.nav(Button::Right) || c.pressed(Button::R1) {
+                    *selection = (*selection + 1) % count;
+                    self.moved();
+                }
             }
-            if c.nav(Button::Right) || c.pressed(Button::R1) {
-                self.track_sel = (self.track_sel + 1) % tracks;
+            if !cup && self.save.mirror_unlocked && c.pressed(Button::X) {
+                self.save.mirrored = !self.save.mirrored;
+                self.save.persist();
                 self.moved();
             }
         }
@@ -640,11 +697,11 @@ impl App {
             } else {
                 self.reg.tracks[self.track_sel].id.clone()
             };
-            let tour = (mode == RaceMode::Tournament).then_some(TourState {
-                round: 0,
-                scores: [0; 4],
-            });
-            self.go_race(mode, &tid, None, tour);
+            if cup {
+                self.start_cup(self.cup_sel);
+            } else {
+                self.go_race(mode, &tid, None, None);
+            }
         }
     }
 
@@ -666,15 +723,23 @@ impl App {
 
     fn update_garage(&mut self, c: &Controls) {
         if c.pressed(Button::L1) || c.pressed(Button::R1) {
-            let step = if c.pressed(Button::L1) { GARAGE_TABS - 1 } else { 1 };
-            self.garage_tab = (self.garage_tab + step) % GARAGE_TABS;
+            let step = if c.pressed(Button::L1) { TAB_ORDER.len() - 1 } else { 1 };
+            let at = TAB_ORDER.iter().position(|&id| id == self.garage_tab).unwrap_or(0);
+            self.garage_tab = TAB_ORDER[(at + step) % TAB_ORDER.len()];
             self.garage_row = if self.garage_tab == DRIVER_TAB {
                 self.save.driver_index
             } else {
                 0
             };
             self.garage_col = 0;
+            if self.garage_tab == GEAR_TAB {
+                self.enter_gear();
+            }
             self.moved();
+        }
+        if self.garage_tab == GEAR_TAB {
+            self.update_gear(c);
+            return;
         }
         let rows = self.garage_rows();
         if c.nav(Button::Up) {
@@ -777,9 +842,13 @@ impl App {
             1 => {
                 let (res, ok_msg, need) = if self.garage_row == 0 {
                     let def = self.reg.vehicle(&self.save.active_kart().vehicle_id);
-                    let hex = paint_colors(&def.default_paint).nth(self.garage_col).unwrap_or(&def.default_paint);
+                    let hex = paint_colors(&def.default_paint)
+                        .chain(self.save.cup_paints.iter().map(String::as_str))
+                        .nth(self.garage_col)
+                        .unwrap_or(&def.default_paint)
+                        .to_owned();
                     (
-                        self.save.set_paint(hex),
+                        self.save.set_paint(&hex),
                         if zh { "涂装已换上！" } else { "Paint applied!" },
                         PAINT_COST,
                     )
@@ -875,7 +944,10 @@ impl App {
 
     fn swatch_count(&self) -> usize {
         match self.garage_row {
-            0 => paint_colors(&self.reg.vehicle(&self.save.active_kart().vehicle_id).default_paint).count(),
+            0 => {
+                paint_colors(&self.reg.vehicle(&self.save.active_kart().vehicle_id).default_paint).count()
+                    + self.save.cup_paints.len()
+            }
             KIT_ROW if self.garage_tab == 1 => self.reg.vehicle(&self.save.active_kart().vehicle_id).body_kits.len(),
             _ => FLAME_PALETTE.len(),
         }
@@ -1045,7 +1117,7 @@ impl App {
                         color,
                         big: true,
                     };
-                    if matches!(tech, Technique::MiniBoost | Technique::DoubleBoost | Technique::CutDrift
+                    if matches!(tech, Technique::LandingBoost | Technique::MiniBoost | Technique::DoubleBoost | Technique::CutDrift
                         | Technique::LaunchBoost | Technique::Nitro | Technique::DragDrift)
                     {
                         self.hud_cur = Some((message, 0.0));
@@ -1213,31 +1285,22 @@ impl App {
         }
         if c.pressed(Button::A) || c.pressed(Button::Start) {
             self.audio.ui(Ui::Ok);
-            let (mode, tid, ex, tour, next_tour) = if let Some(sim) = &self.sim {
-                let nt = sim.outcome.as_ref().and_then(|o| {
-                    if o.tour_round_done && !o.tour_finished {
-                        sim.tour.clone().map(|mut t| {
-                            t.round += 1;
-                            t
-                        })
-                    } else {
-                        None
-                    }
-                });
-                (sim.mode, sim.track_def.id.clone(), sim.exam_id, sim.tour.clone(), nt)
-            } else {
-                (RaceMode::TimeAttack, "shanghai_bund".into(), None, None, None)
-            };
             match self.result_sel {
                 0 => {
-                    if let Some(nt) = next_tour {
-                        self.go_race(RaceMode::Tournament, &tid, None, Some(nt));
+                    let Some(sim) = &self.sim else { return };
+                    if let Some(tour) = &sim.tour {
+                        if let Some(index) = self.reg.cups.iter().position(|cup| cup.id == tour.cup.id) {
+                            self.cup_sel = index;
+                            self.start_cup(index);
+                        } else {
+                            self.notify(if self.zh() {
+                                "赛历缺失，已保留进度"
+                            } else {
+                                "Schedule missing · progress kept"
+                            });
+                        }
                     } else {
-                        let reset_tour = tour.map(|_| TourState {
-                            round: 0,
-                            scores: [0; 4],
-                        });
-                        self.go_race(mode, &tid, ex, reset_tour);
+                        self.restart_race();
                     }
                 }
                 1 => {
@@ -1263,6 +1326,7 @@ impl App {
                 return;
             }
             Screen::Title => ShowCam::LOBBY,
+            Screen::Garage if self.gear_active() => self.gear_camera(),
             Screen::Garage if choosing_driver && self.driver_closeup => {
                 // The portrait studio uses the same eye line for every rider.
                 // A narrow field of view keeps the nose and jaw true to the model.
@@ -1293,8 +1357,12 @@ impl App {
         };
         // Keep closed cars selected for races. Only the driver close-up
         // borrows an open kart so the player can see the character.
-        let stand_in;
-        let kart = if choosing_driver && !self.reg.vehicle(&active.vehicle_id).has_rider() {
+        let mut stand_in;
+        let kart = if self.gear_active() {
+            stand_in = active.clone();
+            stand_in.cosmetics = self.gear_preview();
+            &stand_in
+        } else if choosing_driver && !self.reg.vehicle(&active.vehicle_id).has_rider() {
             stand_in = KartInstance::new(0, self.reg.vehicle("kart_base"));
             &stand_in
         } else {
@@ -1306,7 +1374,9 @@ impl App {
             self.save.driver_index
         };
         // Face the offset camera directly and sway only a few degrees.
-        let yaw = if !choosing_driver {
+        let yaw = if self.gear_active() {
+            self.gear_yaw(cam)
+        } else if !choosing_driver {
             self.orbit_yaw
         } else if self.driver_closeup {
             cam.x.atan2(cam.dist) + self.orbit_yaw.sin() * 0.08
@@ -1514,7 +1584,9 @@ impl App {
         } else {
             track.name.as_str()
         };
-        let quick_sub = if zh {
+        let quick_sub = if self.save.license < track.required_license() {
+            crate::cups::Block::License(track.required_license()).label(zh)
+        } else if zh {
             format!("{tname} · 4 车 · 3 圈")
         } else {
             format!("{tname} · 4 karts · 3 laps")
@@ -1715,13 +1787,24 @@ impl App {
                 ui::slant(px + 8.0, py + 6.0, 40.0, ph - 12.0, ui::INK, ui::INK);
                 ui::icon(mode_icon(m), px + 28.0, py + ph * 0.5, 24.0, pal::WHITE);
                 ui::text_shadow(m.name(zh), px + 58.0, py + 3.0, 14.0, pal::WHITE, true, Align::Left);
-                let d = if zh { MODE_DESC_ZH[i] } else { MODE_DESC_EN[i] };
+                let d = if m == RaceMode::Tournament {
+                    self.reg.cups[self.cup_sel].title(zh)
+                } else if zh {
+                    MODE_DESC_ZH[i]
+                } else {
+                    MODE_DESC_EN[i]
+                };
                 ui::text(d, px + 58.0, py + 23.0, 10.0, rgba(0xFFFFFF, 0.9), true, Align::Left);
             });
         }
 
         let mode = RaceMode::ALL[self.mode_sel];
-        let choose_circuit = mode != RaceMode::DriftLab && self.reg.tracks.iter().filter(|track| !track.is_lab).count() > 1;
+        if mode == RaceMode::Tournament {
+            self.draw_cup_schedule(c);
+            return;
+        }
+        let choose_circuit =
+            mode != RaceMode::DriftLab && self.reg.tracks.iter().filter(|track| !track.is_lab).count() > 1;
         let ti = if mode == RaceMode::DriftLab {
             self.reg
                 .tracks
@@ -1732,13 +1815,25 @@ impl App {
             self.track_sel
         };
         let track = &self.reg.tracks[ti];
+        let mirror = !track.is_lab && self.save.mirrored && self.save.mirror_unlocked;
+        let locked = self.save.license < track.required_license();
         self.slide_in(0.15, 360.0, 0.0, || {
             let (x, y, w, h) = (352.0, 62.0, 272.0, 344.0);
             ui::plate(x, y, w, h, Plate::dark(), self.time_s);
             // Track selector header.
             let name = if zh { &track.name_zh } else { &track.name };
             ui::slant(x + 12.0, y + 10.0, w - 24.0, 32.0, rgb(0x0E1730), rgb(0x0E1730));
-            ui::text(name, x + w * 0.5, y + 17.0, 15.0, pal::GOLD, true, Align::Center);
+            let max_width = if choose_circuit { 194.0 } else { 236.0 };
+            let size = 15.0 * (max_width / ui::measure(name, 15., true).max(1.)).min(1.);
+            ui::text(
+                name,
+                x + w * 0.5,
+                y + 25. - size * 0.55,
+                size,
+                pal::GOLD,
+                true,
+                Align::Center,
+            );
             if choose_circuit {
                 let nudge = (self.time_s * 6.0).sin() * 2.0;
                 arrow(x + 26.0 - nudge, y + 26.0, -1.0, pal::GOLD);
@@ -1781,7 +1876,7 @@ impl App {
                 let r = (bw.min(bh) * 0.5 - 12.0).max(10.0);
                 let (cx, cy) = (bx + bw * 0.5, by + bh * 0.5);
                 let map = |p: (f32, f32)| Vector2 {
-                    x: cx + p.0 * r * 1.25,
+                    x: cx + p.0 * r * if mirror { -1.25 } else { 1.25 },
                     y: cy + p.1 * r,
                 };
                 unsafe {
@@ -1831,7 +1926,7 @@ impl App {
                 }
             }
             // Records and medals.
-            let rec = self.save.records.get(&track.id);
+            let rec = self.save.records.get(&track.key_for(mirror));
             let pb = rec
                 .and_then(|r| r.best_ms)
                 .map(format_time_ms)
@@ -1953,6 +2048,26 @@ impl App {
                 self.time_s,
             );
             ui::text(laps, x + 74.0, y + h - 40.0, 12.0, pal::WHITE, true, Align::Center);
+            let gate = if locked {
+                crate::cups::Block::License(track.required_license()).label(zh)
+            } else if mirror {
+                if zh {
+                    "镜像".into()
+                } else {
+                    "Mirror".into()
+                }
+            } else {
+                track.required_license().code().to_string()
+            };
+            ui::text(
+                &gate,
+                x + w - 18.,
+                y + h - 40.,
+                11.0,
+                if locked { pal::CORAL } else { pal::GOLD },
+                true,
+                Align::Right,
+            );
         });
 
         let start = match (mode == RaceMode::DriftLab, zh) {
@@ -1961,9 +2076,143 @@ impl App {
             (false, true) => "发车",
             (false, false) => "Race",
         };
-        let mut hints = vec![(c.label(Button::A), start)];
+        let mut hints = vec![(
+            c.label(Button::A),
+            if locked {
+                if zh {
+                    "未解锁"
+                } else {
+                    "Locked"
+                }
+            } else {
+                start
+            },
+        )];
+        if self.save.mirror_unlocked && !track.is_lab {
+            hints.push((c.label(Button::X), if zh { "镜像" } else { "Mirror" }));
+        }
         if choose_circuit {
             hints.push(("◀▶", if zh { "赛道" } else { "Track" }));
+        }
+        hints.push((c.label(Button::B), if zh { "返回" } else { "Back" }));
+        ui::hint_bar(&hints);
+    }
+
+    fn draw_cup_schedule(&self, c: &Controls) {
+        let zh = self.zh();
+        let cup = &self.reg.cups[self.cup_sel];
+        let saved = self.save.cups.get(&cup.id);
+        let next = saved
+            .filter(|p| !p.settled)
+            .map_or(0, |p| p.next)
+            .min(cup.rounds.len() - 1);
+        let blocked = cup.check(&self.reg, &self.save).err();
+        let multi = self.reg.cups.len() > 1;
+        self.slide_in(0.15, 360., 0., || {
+            let (x, y, w) = (352., 62., 272.);
+            ui::plate(x, y, w, 344., Plate::dark(), self.time_s);
+            ui::slant(x + 12., y + 10., w - 24., 34., rgb(0x0E1730), rgb(0x0E1730));
+            ui::text(cup.title(zh), x + w * 0.5, y + 18., 16., pal::GOLD, true, Align::Center);
+            if multi {
+                arrow(x + 25., y + 26., -1., pal::GOLD);
+                arrow(x + w - 25., y + 26., 1., pal::GOLD);
+            }
+            let page = next / 3 * 3;
+            for (i, round) in cup.rounds.iter().enumerate().skip(page).take(3) {
+                let row = y + 57. + (i - page) as f32 * 63.;
+                let here = i == next && blocked.is_none();
+                let bg = if here { rgb(0x1F3A8A) } else { ui::INK };
+                ui::slant(x + 14., row, w - 28., 55., bg, bg);
+                let title = self
+                    .reg
+                    .find_track(&round.track)
+                    .map(|t| if zh { &t.name_zh } else { &t.name })
+                    .unwrap_or(&round.track);
+                let status = saved
+                    .and_then(|p| p.results.get(i))
+                    .map(|r| format!("P{} +{}", r.ranks[0], r.points(0)));
+                ui::text(
+                    &format!("{:02}", i + 1),
+                    x + 24.,
+                    row + 15.,
+                    16.,
+                    if here { pal::GOLD } else { pal::MUTED },
+                    true,
+                    Align::Left,
+                );
+                let size = if ui::measure(title, 12., true) > 187. { 10. } else { 12. };
+                ui::text(title, x + 54., row + 8., size, pal::WHITE, true, Align::Left);
+                ui::text(
+                    round.mode.name(zh),
+                    x + 54.,
+                    row + 30.,
+                    11.,
+                    pal::CYAN,
+                    true,
+                    Align::Left,
+                );
+                if let Some(text) = status {
+                    ui::text(&text, x + w - 25., row + 29., 11., pal::EMERALD, true, Align::Right);
+                }
+            }
+            let line = if let Some(block) = &blocked {
+                block.label(zh)
+            } else if let Some(p) = saved {
+                let rank = p.standings().iter().position(|i| *i == 0).unwrap() + 1;
+                if zh {
+                    format!("积分榜第 {rank} 名 · {} 分", p.scores[0])
+                } else {
+                    format!("P{rank} overall · {} pts", p.scores[0])
+                }
+            } else if zh {
+                format!("共 {} 站 · 10 / 6 / 4 / 2 分", cup.rounds.len())
+            } else {
+                format!("{} rounds · 10 / 6 / 4 / 2 pts", cup.rounds.len())
+            };
+            ui::text(
+                &line,
+                x + 20.,
+                y + 255.,
+                12.,
+                if blocked.is_some() { pal::CORAL } else { pal::WHITE },
+                true,
+                Align::Left,
+            );
+            let award = if zh {
+                format!("冠军 +{} 金币", fmt_coins(cup.champion_coins))
+            } else {
+                format!("Winner +{} coins", fmt_coins(cup.champion_coins))
+            };
+            ui::text(&award, x + 20., y + 293., 13., pal::GOLD, true, Align::Left);
+            if let Some(hex) = &cup.paint {
+                ui::slant(
+                    x + w - 64.,
+                    y + 291.,
+                    42.,
+                    20.,
+                    parse_hex_color(hex),
+                    parse_hex_color(hex),
+                );
+                let reward = match (cup.id.as_str(), zh) {
+                    ("east", true) => "东方涂装",
+                    ("east", false) => "Eastern paint",
+                    (_, true) => "限定涂装",
+                    (_, false) => "Cup paint",
+                };
+                ui::text(reward, x + 20., y + 313., 11., pal::MUTED, true, Align::Left);
+            }
+        });
+        let start = match (blocked.is_some(), next > 0, zh) {
+            (true, _, true) => "未解锁",
+            (true, _, false) => "Locked",
+            (_, true, true) => "续赛",
+            (_, true, false) => "Resume",
+            (_, _, true) => "发车",
+            (_, _, false) => "Start",
+        };
+        let mut hints = vec![(c.label(Button::A), start)];
+        if multi {
+            hints.push(("◀▶", if zh { "杯赛" } else { "Cup" }));
         }
         hints.push((c.label(Button::B), if zh { "返回" } else { "Back" }));
         ui::hint_bar(&hints);
@@ -1983,9 +2232,9 @@ impl App {
         // Tabs strip.
         self.slide_in(0.0, 0.0, -50.0, || {
             let tabs = if zh {
-                ["改装", "涂装", "车行", "车手"]
+                ["改装", "涂装", "车行", "饰品", "车手"]
             } else {
-                ["TUNE", "STYLE", "DEALER", "DRIVERS"]
+                ["TUNE", "STYLE", "DEALER", "GEAR", "DRIVERS"]
             };
             let widths: Vec<f32> = tabs.iter().map(|s| ui::measure(s, 13.0, true) + 22.0).collect();
             let total: f32 = widths.iter().sum::<f32>() + 4.0 * (tabs.len() - 1) as f32 + 76.0;
@@ -1995,7 +2244,7 @@ impl App {
             let kw = ui::key_cap(c.label(Button::L1), x + 8.0, y + 15.0, 1.0);
             let mut tx = x + 8.0 + kw + 6.0;
             for (i, s) in tabs.iter().enumerate() {
-                let on = i == self.garage_tab;
+                let on = TAB_ORDER[i] == self.garage_tab;
                 if on {
                     ui::slant(tx, y + 4.0, widths[i], 22.0, pal::GOLD, rgb(0xF5B800));
                 }
@@ -2014,6 +2263,10 @@ impl App {
             self.top_right_coins();
         });
 
+        if self.garage_tab == GEAR_TAB {
+            self.draw_gear(c);
+            return;
+        }
         if self.garage_tab == DRIVER_TAB {
             self.draw_garage_drivers(c);
             return;
@@ -2355,7 +2608,9 @@ impl App {
         let kart = self.save.active_kart();
         let (x, w) = (436.0, 190.0);
         let vehicle = self.reg.vehicle(&kart.vehicle_id);
-        let paints: Vec<_> = paint_colors(&vehicle.default_paint).collect();
+        let paints: Vec<_> = paint_colors(&vehicle.default_paint)
+            .chain(self.save.cup_paints.iter().map(String::as_str))
+            .collect();
         let rows: [(&str, &[&str], u32, &str); 2] = [
             (
                 if zh { "车身涂装" } else { "BODY PAINT" },
@@ -2383,7 +2638,14 @@ impl App {
             );
             ui::text(title, px + 12.0, py + 6.0, 13.0, pal::WHITE, true, Align::Left);
             let owned = if r == 0 { &kart.owned_paints } else { &kart.owned_flames };
-            let price = if sel_row && owned.iter().any(|s| s == pal_list[self.garage_col]) { 0 } else { *cost };
+            let price = if sel_row
+                && (owned.iter().any(|s| s == pal_list[self.garage_col])
+                    || r == 0 && self.save.cup_paints.contains(pal_list[self.garage_col]))
+            {
+                0
+            } else {
+                *cost
+            };
             ui::coin(px + pw - 46.0, py + 13.0, 5.5);
             ui::text(
                 &price.to_string(),
@@ -2473,7 +2735,10 @@ impl App {
         let (owned, eq) = match self.garage_row {
             0 => {
                 let h = paints[self.garage_col];
-                (kart.owned_paints.iter().any(|p| p == h), kart.paint == h)
+                (
+                    self.save.cup_paints.contains(h) || kart.owned_paints.iter().any(|p| p == h),
+                    kart.paint == h,
+                )
             }
             KIT_ROW => (true, equipped == self.garage_col),
             _ => {
@@ -2492,6 +2757,12 @@ impl App {
                 "预览中 · 按 A 换上"
             } else {
                 "Preview · A to equip"
+            }
+        } else if self.garage_row == 0 && self.save.cup_paints.contains(paints[self.garage_col]) {
+            if zh {
+                "杯赛涂装 · 按 A 换上"
+            } else {
+                "Cup paint · A to equip"
             }
         } else if owned {
             if zh {
@@ -2899,6 +3170,19 @@ impl App {
         let p = sim.player();
         let zh = self.zh();
         let yaw = p.slip_angle.to_degrees();
+        if p.flight.airborne || p.flight.window>0.0 {
+            let open=p.flight.window>0.0;
+            let label=match (open,zh){
+                (true,true)=>"点油门 · 落地喷",
+                (true,false)=>"TAP GAS · LANDING",
+                (false,true)=>"腾空 · 松油门",
+                (false,false)=>"AIR · RELEASE GAS",
+            };
+            ui::race_card(236.,373.,168.,41.);
+            ui::text(label,320.,379.,12.,if open {pal::GOLD}else{pal::CYAN},true,Align::Center);
+            ui::bar(251.,397.,138.,5.,if open{p.flight.window/0.32}else{(p.flight.height/3.2).min(1.)},if open{pal::GOLD}else{pal::CYAN});
+            return;
+        }
         let mini = p.mini_window > 0.0;
         if !mini && yaw.abs() < 7.0 {
             return;
@@ -3927,6 +4211,68 @@ impl App {
                             true,
                             Align::Right,
                         );
+                    }
+                    if let (Some(cup), Some(result)) = (&sim.tour, &out.cup_result) {
+                        let row = result.results.last().unwrap();
+                        let earned = row.points(0);
+                        let station = if zh {
+                            format!(
+                                "{} · 第 {}/{} 站 · +{earned} 分",
+                                cup.cup.name_zh,
+                                result.next,
+                                cup.cup.rounds.len()
+                            )
+                        } else {
+                            format!(
+                                "{} · {}/{} · +{earned} pts",
+                                cup.cup.name,
+                                result.next,
+                                cup.cup.rounds.len()
+                            )
+                        };
+                        ui::text_shadow(&station, x + 4., y + 192., 13., pal::WHITE, true, Align::Left);
+                        if let (Some(driver), Some(ms)) = (row.fastest, row.fastest_ms) {
+                            let best = format!(
+                                "{} +1 · {} · {}",
+                                if zh { "最快圈" } else { "Fast lap" },
+                                sim.racers[driver].name,
+                                format_time_ms(ms)
+                            );
+                            ui::text_shadow(&best, x + 4., y + 215., 11., pal::CYAN, true, Align::Left);
+                        }
+                        let message = if TourState::won(result) {
+                            let paint = if cup.cup.paint.is_some() {
+                                if zh && cup.cup.id == "east" {
+                                    " + 东方涂装"
+                                } else if zh {
+                                    " + 涂装"
+                                } else {
+                                    " + paint"
+                                }
+                            } else {
+                                ""
+                            };
+                            format!(
+                                "{} +{}{paint}",
+                                if zh { "总冠军" } else { "Champion" },
+                                fmt_coins(cup.cup.champion_coins)
+                            )
+                        } else if let Some(round) = cup.cup.rounds.get(result.next) {
+                            let t = self.reg.track(&round.track);
+                            if zh {
+                                format!("下一站 · {}", t.name_zh)
+                            } else {
+                                format!("Next · {}", t.name)
+                            }
+                        } else {
+                            let place = result.standings().iter().position(|i| *i == 0).unwrap() + 1;
+                            if zh {
+                                format!("总排名第 {place} 名")
+                            } else {
+                                format!("P{place} overall")
+                            }
+                        };
+                        ui::text_shadow(&message, x + 4., y + 242., 12., pal::GOLD, true, Align::Left);
                     }
                 } else if out.total_racers > 1 {
                     ui::text_shadow(

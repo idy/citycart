@@ -2,6 +2,10 @@
 //! Adding new vehicles, parts, city kits or circuits only requires dropping
 //! validated `.toml + .glb` packs into `assets/` without changing Rust code.
 
+pub mod cosmetics;
+
+use crate::cups::Cup;
+use crate::economy::LicenseTier;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -98,6 +102,9 @@ pub struct PartDef {
     pub slot: String,
     pub min_level: u8,
     pub max_level: u8,
+    /// Dynamic triangles are at the end of one indexed part mesh.
+    #[serde(default)]
+    pub moving_triangles: usize,
     pub mount: String,
     pub socket: String,
     pub glb: String,
@@ -108,6 +115,41 @@ pub struct PartDef {
 #[derive(Debug, Deserialize)]
 struct PartsFile {
     parts: Vec<PartDef>,
+}
+
+impl PartsFile {
+    fn validate(&self) -> Result<(), String> {
+        let mut mounts = std::collections::BTreeSet::new();
+        let mut ids = std::collections::BTreeSet::new();
+        let mut files = std::collections::BTreeSet::new();
+        for p in &self.parts {
+            let (mount, socket) = match p.slot.as_str() {
+                "engine" => ("attach", "socket_engine"),
+                "wheels" => ("replace", "Wheel_*"),
+                "nitro" => ("attach", "socket_exhaust"),
+                "wing" => ("attach", "socket_wing"),
+                _ => return Err(format!("unknown upgrade slot {}", p.slot)),
+            };
+            let moving = matches!(p.slot.as_str(), "nitro" | "wing") && p.min_level >= 3;
+            if p.mount != mount
+                || p.socket != socket
+                || p.min_level != p.max_level
+                || !(1..=4).contains(&p.min_level)
+                || !mounts.insert((&p.slot, p.min_level))
+                || p.id.is_empty()
+                || !ids.insert(&p.id)
+                || !files.insert(&p.glb)
+                || (p.moving_triangles > 0) != moving
+                || p.slot == "nitro" && p.min_level == 4 && p.moving_triangles % 3 != 0
+            {
+                return Err(format!("invalid upgrade {} level {} ({})", p.slot, p.min_level, p.id));
+            }
+        }
+        if mounts.len() != 16 {
+            return Err("missing upgrade: each of four slots needs levels 1 through 4".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -143,6 +185,7 @@ pub struct LandmarkPlacement {
 pub enum BridgeStyle {
     Cable,
     Truss,
+    Suspension,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -155,6 +198,10 @@ pub struct BridgeSpan {
 #[derive(Clone, Debug, Deserialize)]
 pub struct TrackDef {
     pub id: String,
+    #[serde(default = "first_revision")]
+    pub route_revision: u32,
+    #[serde(skip)]
+    pub mirrored: bool,
     pub name: String,
     pub name_zh: String,
     pub region: String,
@@ -180,6 +227,9 @@ pub struct TrackDef {
     pub pit_lane: [f32; 3],
     pub checkpoints: Vec<f32>,
     pub boost_pads: Vec<[f32; 2]>,
+    /// Take-off fraction and vertical impulse in metres per second.
+    #[serde(default)]
+    pub jumps: Vec<[f32; 2]>,
     #[serde(default)]
     pub bridges: Vec<BridgeSpan>,
     #[serde(default)]
@@ -188,8 +238,33 @@ pub struct TrackDef {
     pub landmarks: Vec<LandmarkPlacement>,
 }
 
+fn first_revision() -> u32 {
+    1
+}
+
+impl TrackDef {
+    pub fn required_license(&self) -> LicenseTier {
+        LicenseTier::parse(&self.license).expect("validated track licence")
+    }
+
+    /// Preserve v0.3.1 record keys for forwards, revision-one circuits.
+    pub fn record_key(&self) -> String {
+        self.key_for(self.mirrored)
+    }
+
+    pub fn key_for(&self, mirrored: bool) -> String {
+        if !mirrored && self.route_revision == 1 {
+            self.id.clone()
+        } else {
+            let direction = if mirrored { "mirror" } else { "forward" };
+            format!("{}@{}:{direction}", self.id, self.route_revision)
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Registry {
+    pub cups: Vec<Cup>,
     pub root: PathBuf,
     pub vehicles: Vec<VehicleDef>,
     pub parts: Vec<PartDef>,
@@ -278,6 +353,8 @@ impl Registry {
         let raw_p = std::fs::read_to_string(&p_path).map_err(|e| format!("{}: {e}", p_path.display()))?;
         let pf: PartsFile = toml::from_str(&raw_p).map_err(|e| format!("{}: {e}", p_path.display()))?;
 
+        pf.validate()?;
+
         let mut kits = Vec::new();
         let b_dir = root.join("buildings");
         if let Ok(entries) = std::fs::read_dir(&b_dir) {
@@ -314,28 +391,64 @@ impl Registry {
                             return Err(format!("{}: invalid riverbank footprint", tt.display()));
                         }
                     }
-                    if t.is_lab && t.arena_size.is_some_and(|size| size.iter().any(|m| !m.is_finite() || *m <= 2.0)) {
-                        return Err(format!("{}: arena width and length must be greater than 2 m", tt.display()));
+                    if t.is_lab
+                        && t.arena_size
+                            .is_some_and(|size| size.iter().any(|m| !m.is_finite() || *m <= 2.0))
+                    {
+                        return Err(format!(
+                            "{}: arena width and length must be greater than 2 m",
+                            tt.display()
+                        ));
+                    }
+                    if !t
+                        .id
+                        .as_bytes()
+                        .iter()
+                        .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+                        || t.id.is_empty()
+                        || t.route_revision == 0
+                        || LicenseTier::parse(&t.license).is_none()
+                        || tracks.iter().any(|v: &TrackDef| v.id == t.id)
+                    {
+                        return Err(format!("{}: invalid track ID, revision or licence", tt.display()));
+                    }
+                    if t.jumps.iter().any(|&[at,impulse]| t.is_lab || !(0.0..1.0).contains(&at)
+                        || !(4.0..=12.0).contains(&impulse)) {
+                        return Err(format!("{}: invalid jump",tt.display()));
                     }
                     tracks.push(t);
                 }
             }
         }
-        // Put Shanghai Bund city track first (default hero showcase), Drift Lab second
-        tracks.sort_by_key(|t| (t.is_lab, t.id.clone()));
+        // Keep Shanghai as the default and practice arenas outside the circuit selector.
+        tracks.sort_by_key(|t| (t.is_lab, t.id != "shanghai_bund", t.id.clone()));
         if tracks.iter().all(|track| track.is_lab) {
             return Err(format!("no racing circuits found in {}", t_dir.display()));
         }
 
-        Ok(Registry { root: root.to_path_buf(), vehicles, parts: pf.parts, kits, tracks })
+        let mut reg = Registry {
+            root: root.to_path_buf(),
+            vehicles,
+            parts: pf.parts,
+            kits,
+            tracks,
+            cups: Vec::new(),
+        };
+        reg.cups = crate::cups::load(include_str!("../assets/cups.toml"), &reg)?;
+        Ok(reg)
     }
 
     pub fn vehicle(&self, id: &str) -> &VehicleDef {
         self.vehicles.iter().find(|v| v.id == id).unwrap_or(&self.vehicles[0])
     }
 
+    pub fn find_track(&self, id: &str) -> Option<&TrackDef> {
+        self.tracks.iter().find(|t| t.id == id)
+    }
+
     pub fn track(&self, id: &str) -> &TrackDef {
-        self.tracks.iter().find(|t| t.id == id).unwrap_or(&self.tracks[0])
+        self.find_track(id)
+            .unwrap_or_else(|| panic!("missing required track {id}"))
     }
 
     pub fn kit(&self, id: &str) -> &BuildingKitDef {
@@ -354,6 +467,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_build_has_four_distinct_and_valid_mounts() {
+        let reg = Registry::load().unwrap();
+        let slots = ["engine", "wheels", "nitro", "wing"];
+        for mut code in 0u16..256 {
+            let mut ids = std::collections::BTreeSet::new();
+            for slot in slots {
+                let level = (code % 4 + 1) as u8;
+                code /= 4;
+                let p = reg.part_for_slot(slot, level).expect("unmapped level");
+                assert_eq!((p.min_level, p.max_level), (level, level));
+                assert!(ids.insert(&p.id));
+            }
+        }
+        for slot in slots {
+            assert!(reg.part_for_slot(slot, 0).is_none() && reg.part_for_slot(slot, 5).is_none());
+        }
+        let mut invalid = PartsFile { parts: reg.parts };
+        invalid.parts[0].socket = "socket_driver".into();
+        assert!(invalid.validate().is_err());
+        invalid.parts[0] = invalid.parts[1].clone();
+        assert!(invalid.validate().is_err());
+        invalid.parts.remove(0);
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn mounted_part_ranges_survive_the_runtime_loader() {
+        let registry = Registry::load().unwrap();
+        for part in &registry.parts {
+            let mesh = crate::glb::load_static_cpu_glb(&registry.root.join("parts").join(&part.glb)).unwrap();
+            assert!(mesh.tri_count() > part.moving_triangles);
+            assert!(mesh.indices.iter().all(|&i| (i as usize) < mesh.positions.len()));
+            if part.slot == "wheels" {
+                let radius = mesh.positions.iter().map(|v| v[1].hypot(v[2])).fold(0f32, f32::max);
+                assert!((radius - 0.303).abs() < 0.0001, "lost axle radius on {}", part.id);
+            }
+            if part.moving_triangles == 0 {
+                continue;
+            }
+            let moving = &mesh.indices[mesh.indices.len() - part.moving_triangles * 3..];
+            let points = || moving.iter().map(|&i| mesh.positions[i as usize]);
+            match (part.slot.as_str(), part.min_level) {
+                ("wing", 3) => assert!(points().all(|[_, y, _]| y > 0.32), "mount should stay fixed on DRS"),
+                ("wing", 4) => assert!(points().any(|[_, y, _]| y < -0.5) && points().any(|[_, y, _]| y > 0.4)),
+                ("nitro", _) => {
+                    for side in [-1., 1.] {
+                        assert!(
+                            points().any(|[x, _, z]| x * side > 0.294 && z < -0.106),
+                            "missing nozzle"
+                        );
+                    }
+                }
+                _ => panic!("unexpected moving part {}", part.id),
+            }
+        }
+    }
+
+    #[test]
     fn loads_seed_registries() {
         let reg = Registry::load().expect("load seed registries");
         let layouts = [
@@ -366,7 +537,7 @@ mod tests {
             assert_eq!(v.layout, layout);
             assert_eq!(v.has_rider(), id != "tofu86");
         }
-        assert_eq!(reg.parts.len(), 8);
+        assert_eq!(reg.parts.len(), 16);
         assert!(!reg.kits.is_empty());
         assert!(reg.tracks.len() >= 2);
         assert!(reg.tracks.iter().any(|t| t.id == "shanghai_bund"));

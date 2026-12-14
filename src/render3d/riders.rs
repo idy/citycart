@@ -1,7 +1,7 @@
 //! Driver poses share the seat origin. Bicycle feet follow a pair of opposed
 //! cranks, with the knees solved in the longitudinal plane of each leg.
 
-use super::{push_box, CpuMesh, GpuMesh};
+use super::{cosmetics::EquippedRider, push_box, CpuMesh, GpuMesh};
 use crate::glb::{load_static_cpu_glb, load_texture_file, OwnedTexture};
 use crate::m3::{v3, M4, V3};
 use crate::registry::DRIVER_MODELS;
@@ -13,12 +13,12 @@ const POSES: usize = 48;
 
 pub(super) struct Riders {
     pub atlas: OwnedTexture,
-    pub studio: Vec<GpuMesh>,
+    pub studio: Vec<EquippedRider>,
     pub backdrop: GpuMesh,
-    seated: Vec<GpuMesh>,
-    cycling: Vec<GpuMesh>,
-    close_seated: Vec<GpuMesh>,
-    close_cycling: Vec<GpuMesh>,
+    seated: Vec<EquippedRider>,
+    cycling: Vec<EquippedRider>,
+    close_seated: Vec<EquippedRider>,
+    close_cycling: Vec<EquippedRider>,
     pub pedals: GpuMesh,
 }
 
@@ -44,10 +44,11 @@ pub(super) fn rivals(dir: &Path, bicycle: bool) -> Result<Vec<CpuMesh>, String> 
 
 impl Riders {
     pub fn load(dir: &Path) -> Result<Self, String> {
-        let upload = |suffix| -> Result<Vec<GpuMesh>, String> {
+        let upload = |suffix| -> Result<Vec<EquippedRider>, String> {
             load_poses(dir, suffix)?
-                .iter()
-                .map(|mesh| mesh.upload().ok_or_else(|| format!("invalid driver pose {suffix}")))
+                .into_iter()
+                .enumerate()
+                .map(|(idx, mesh)| EquippedRider::load(mesh, suffix.starts_with("_bike"), idx))
                 .collect()
         };
         // One static indexed mesh, one contiguous range per phase. No writes
@@ -86,7 +87,7 @@ impl Riders {
         })
     }
 
-    pub fn model(&self, id: usize, bicycle: bool, close: bool) -> &GpuMesh {
+    pub fn model(&self, id: usize, bicycle: bool, close: bool) -> &EquippedRider {
         let poses = match (bicycle, close) {
             (false, false) => &self.seated,
             (true, false) => &self.cycling,

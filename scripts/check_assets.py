@@ -239,15 +239,64 @@ for driver in ("blaze", "sprout", "aya", "rin"):
 # 2. Parts registry
 parts_toml = ROOT / "assets" / "parts" / "parts.toml"
 pspec = tomllib.loads(parts_toml.read_text(encoding="utf-8"))
+mounts = {
+    "engine": ("attach", "socket_engine", (220, 220, 260, 280)),
+    "wheels": ("replace", "Wheel_*", (240, 240, 260, 240)),
+    "nitro": ("attach", "socket_exhaust", (220, 220, 260, 280)),
+    "wing": ("attach", "socket_wing", (180, 180, 240, 220)),
+}
+part_ids, part_files, assigned = set(), set(), set()
 for p in pspec["parts"]:
+    name, slot, level = p["id"], p["slot"], p["min_level"]
+    if name in part_ids or p["glb"] in part_files or (slot, level) in assigned:
+        fail(f"duplicate part ID, mesh or level mapping: {name}")
+    part_ids.add(name)
+    part_files.add(p["glb"])
+    if slot not in mounts or level not in range(1, 5) or p["max_level"] != level:
+        fail(f"part {name}: expected exact slot level 1..4")
+        continue
+    assigned.add((slot, level))
+    mount, socket, caps = mounts[slot]
+    if p["mount"] != mount or p["socket"] != socket:
+        fail(f"part {name}: expected {mount} at {socket}")
     glb = parts_toml.parent / p["glb"]
     if not glb.is_file():
-        fail(f"part {p['id']} missing {glb.relative_to(ROOT)}")
+        fail(f"part {name} missing {glb.relative_to(ROOT)}")
         continue
     info = parse_glb(glb)
-    if info["tris"] > 1200:
-        fail(f"part {p['id']} has {info['tris']} tris > 1200")
-    print(f"OK part     {p['id']:20s}: {info['tris']:5d} tris, {info['bytes']/1024:5.1f} KB")
+    doc = info["doc"]
+    if info["tris"] > caps[level - 1]:
+        fail(f"part {name} exceeds level budget ({info['tris']} > {caps[level - 1]})")
+    if len(doc["nodes"]) != 1 or len(doc["meshes"]) != 1 or len(doc["meshes"][0]["primitives"]) != 1:
+        fail(f"part {name}: one indexed mesh required")
+        continue
+    node = doc["nodes"][0]
+    prim = doc["meshes"][0]["primitives"][0]
+    if any(k in node for k in ("translation", "rotation", "matrix", "scale")) or node.get("name") != name:
+        fail(f"part {name}: expected identity transform in socket space")
+    if "indices" not in prim or not {"POSITION", "NORMAL", "COLOR_0"} <= prim["attributes"].keys():
+        fail(f"part {name}: missing part geometry attributes")
+        continue
+    moving = p.get("moving_triangles", 0)
+    if (moving != node.get("extras", {}).get("moving_triangles") or not 0 <= moving < info["tris"]
+            or bool(moving) != (level >= 3 and slot in ("wing", "nitro"))
+            or (slot == "nitro" and level == 4 and moving % 3)):
+        fail(f"part {name}: invalid animation triangle range")
+    pos = doc["accessors"][prim["attributes"]["POSITION"]]
+    lo, hi = pos["min"], pos["max"]
+    if not all(a <= 0 <= b for a, b in zip(lo, hi)):
+        fail(f"part {name}: mesh does not straddle its socket origin")
+    if slot == "wheels":
+        for axis in (1, 2):
+            if max(abs(lo[axis] + 0.303), abs(hi[axis] - 0.303)) > 1e-4:
+                fail(f"part {name}: wheel not centred on X axle at body radius")
+    if slot == "nitro" and level >= 2 and (lo[0] >= -0.294 or hi[0] <= 0.294 or lo[2] > -0.106):
+        fail(f"part {name}: missing twin outlet coverage")
+    print(f"OK part     {name:24s}: {info['tris']:4d}/{caps[level-1]} tris, {moving:3d} movable")
+for slot in mounts:
+    for level in range(1, 5):
+        if (slot, level) not in assigned:
+            fail(f"missing part {slot} level {level}")
 
 # 3. Buildings registry
 for kit_toml in sorted((ROOT / "assets" / "buildings").glob("*/kit.toml")):

@@ -43,7 +43,7 @@ impl Paving {
             let b = track.segs[(i + 1) % n];
             let pit = city_gp && a.s >= pit_entry && a.s < pit_exit;
             for side in [-1.0, 1.0] {
-                let apron = (pit && side < 0.0).then_some(3.6 - pit_lane);
+                let apron = (pit && side * pit_lane > 0.0).then_some(3.6 + pit_lane.abs());
                 // Stagger the drainage grates on opposite sides. The UV at the
                 // last segment is a whole number of tiles past the first one.
                 let phase = if side < 0.0 { 0.0 } else { 0.25 };
@@ -51,7 +51,7 @@ impl Paving {
                 // At both ends of the service lane, lower the last sidewalk
                 // slab into a flush ramp. The rumble strip stays continuous.
                 let edge = |seg: TrackSeg| {
-                    let ramp = if side < 0.0 && city_gp {
+                    let ramp = if side * pit_lane > 0.0 && city_gp {
                         let distance = (seg.s - pit_entry).abs().min((seg.s - pit_exit).abs());
                         let distance = distance.min((seg.s + track.total_len - pit_exit).abs());
                         ((distance - track.seg_step) / 6.0).clamp(0.0, 1.0)
@@ -214,6 +214,46 @@ pub(super) fn boost_pads(road: &mut CpuMesh, track: &TrackGeom) {
                 [255; 4],
             );
         }
+    }
+}
+
+/// Flush stance at entry, rising to a 48cm lip over 5m. The ramp's edge
+/// follows the same road section and maximum width as flight simulation.
+pub(super) fn ramp(road:&mut CpuMesh,track:&TrackGeom,s:f32) {
+    let a=track.sample(s-5.);
+    let b=track.sample(s);
+    let span=|seg:TrackSeg,lift:f32,t:f32|seg.pos+seg.up*lift+seg.right*(seg.half_width*t);
+    for i in 0..5 {
+        let x0=-1.+i as f32*0.4;
+        let x1=x0+0.4;
+        let p=span(a,0.05,x0);
+        let q=span(a,0.05,x1);
+        let r=span(b,0.48,x1);
+        let t=span(b,0.48,x0);
+        push_quad_uv(road,p,q,r,t,(q-p).cross(t-p).norm(),
+            [[0.926,0.584],[0.996,0.584],[0.996,0.719],[0.926,0.719]],[255,245,162,255]);
+        push_quad_uv(road,t,r,r-b.up*0.49,t-b.up*0.49,b.fwd,
+            [[0.93,0.78],[0.989,0.78],[0.989,0.90],[0.93,0.90]],[210,226,255,255]);
+    }
+}
+
+/// Finger plates across a bridge entrance. A two-triangle strip per module
+/// follows the same bank and tangent as the asphalt underneath, so the teeth
+/// and fasteners survive a close pass without one draw per plate.
+pub(super) fn expansion_joint(road:&mut CpuMesh, track:&TrackGeom,s:f32) {
+    let a=track.sample(s-0.22);
+    let b=track.sample(s+0.22);
+    let tiles=12;
+    let at=|seg:TrackSeg, i:i32|{
+        let width=(seg.half_width+0.55)*(1.0-2.0*INSET);
+        let lane=i as f32/tiles as f32*2.0-1.0;
+        seg.pos+seg.right*(lane*width)+seg.up*0.038
+    };
+    for i in 0..tiles {
+        let (u0,u1)=(950.0/1024.0,1014.0/1024.0);
+        let (v0,v1)=(801.0/1024.0,927.0/1024.0);
+        push_quad_uv(road,at(a,i),at(a,i+1),at(b,i+1),at(b,i),a.up,
+            [[u0,v0],[u0,v1],[u1,v1],[u1,v0]],[255;4]);
     }
 }
 

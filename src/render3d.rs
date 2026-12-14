@@ -19,7 +19,10 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CString;
 
 mod bridges;
+mod city;
+use city::{Chunk, Kind};
 mod paving;
+mod cosmetics;
 mod riders;
 mod sunlight;
 
@@ -235,7 +238,8 @@ pub struct BakedTrack3D {
     /// Roadside props cut into PROP_CHUNK_M stretches so far ones can be culled.
     props_chunks: Vec<(Bounds, GpuMesh)>,
     /// Buildings and props share a draw per stretch. Landmarks retain a longer sightline.
-    building_chunks: Vec<(Bounds, GpuMesh, bool)>,
+    building_chunks: Vec<Chunk>,
+    mirrored: bool,
     pub palette_tex: Option<OwnedTexture>,
     pub sky_top: Color,
     pub sky_horizon: Color,
@@ -649,8 +653,11 @@ pub struct Renderer3D {
     /// Handheld rival LOD (`ai_glb`), when a vehicle ships one.
     pub ai_vehicles: HashMap<String, VehicleModel>,
     riders: riders::Riders,
+    livery: Vec<cosmetics::Decals>,
+    rimmed: HashMap<u8, GpuMesh>,
     pub parts: HashMap<String, GpuMesh>,
-    building_cpu: HashMap<String, HashMap<String, CpuMesh>>,
+    visible_city: Vec<city::Visible>,
+    horizon_id: String,
     coin_mesh: GpuMesh,
     coin_uses_atlas: bool,
     gate_mesh: GpuMesh,
@@ -1383,8 +1390,10 @@ fn make_white_tex() -> OwnedTexture {
 
 // The camera sits at the centre of the panorama. Mirroring the two halves at
 // their shared edges avoids a wrap seam, including during full drift circles.
-fn make_horizon(reg: &Registry) -> Option<(GpuMesh, OwnedTexture)> {
-    let texture = load_texture_file(&reg.root.join("buildings/modern_metro/waterfront.png"))?;
+fn make_horizon(reg: &Registry, id:&str) -> Option<(GpuMesh, OwnedTexture)> {
+    let path=reg.root.join("tracks").join(id).join("skyline.png");
+    let texture=load_texture_file(if path.is_file(){path}else{reg.root.join("buildings/modern_metro/waterfront.png")}.as_path())?;
+    let shore=match id {"beijing_axis"=>0.892,"chongqing_8d"=>0.89,"shanghai_bund"=>0.865,_=>0.855};
     let mut mesh = CpuMesh::default();
     let columns = 64;
     let ring = |i: i32| {
@@ -1403,17 +1412,17 @@ fn make_horizon(reg: &Registry) -> Option<(GpuMesh, OwnedTexture)> {
             b + V3::UP * 174.0,
             a + V3::UP * 174.0,
             -a.norm(),
-            [[u0, 0.855], [u1, 0.855], [u1, 0.0], [u0, 0.0]],
+            [[u0, shore], [u1, shore], [u1, 0.0], [u0, 0.0]],
             [255; 4],
         );
         push_quad_uv(
             &mut mesh,
-            a - V3::UP * 82.0,
-            b - V3::UP * 82.0,
+            a - V3::UP * 260.0,
+            b - V3::UP * 260.0,
             b - V3::UP * 4.0,
             a - V3::UP * 4.0,
             -a.norm(),
-            [[u0, 1.0], [u1, 1.0], [u1, 0.855], [u0, 0.855]],
+            [[u0, 1.0], [u1, 1.0], [u1, shore], [u0, shore]],
             [255; 4],
         );
     }
@@ -1574,26 +1583,35 @@ impl Renderer3D {
             }
         }
 
+        let livery = reg
+            .vehicle("kart_base")
+            .body_kits
+            .iter()
+            .map(|k| cosmetics::Decals::load(&k.id))
+            .collect::<Result<_, _>>()?;
+        let mut rimmed = HashMap::new();
         let mut parts = HashMap::new();
         for p in &reg.parts {
             let path = reg.root.join("parts").join(&p.glb);
             if let Ok(cpu) = load_static_cpu_glb(&path) {
+                if p.slot == "wheels" {
+                    rimmed.insert(
+                        p.min_level,
+                        cosmetics::striped(cpu.clone()).upload().ok_or("invalid wheel rim")?,
+                    );
+                }
                 if let Some(gpu) = cpu.upload() {
                     parts.insert(p.id.clone(), gpu);
                 }
             }
         }
 
-        let mut building_cpu: HashMap<String, HashMap<String, CpuMesh>> = HashMap::new();
-        for kit in &reg.kits {
-            let mut map = HashMap::new();
-            for blk in &kit.blocks {
-                let path = kit.dir.join(&blk.glb);
-                if let Ok(cpu) = load_static_cpu_glb(&path) {
-                    map.insert(blk.id.clone(), cpu);
-                }
+        let mut showroom = HashMap::new();
+        let metro = reg.kit("modern_metro");
+        for b in &metro.blocks {
+            if matches!(b.id.as_str(),"tower_pearl"|"tower_glass_a"|"street_low_a"|"street_low_b"|"coin"){
+                showroom.insert(b.id.as_str(),load_static_cpu_glb(&metro.dir.join(&b.glb))?);
             }
-            building_cpu.insert(kit.id.clone(), map);
         }
 
         let fbo = if handheld_mode {
@@ -1606,7 +1624,7 @@ impl Renderer3D {
 
         // Build a dedicated panoramic Lujiazui + Oriental Pearl skyline cleanly positioned across the river!
         let mut sky_cpu = CpuMesh::default();
-        if let Some(metro) = building_cpu.get("modern_metro") {
+        {
             let placements: [(&str, V3, f32, f32); 5] = [
                 ("tower_pearl", v3(8.0, -1.68, -76.0), 0.3, 0.57),
                 ("tower_glass_a", v3(-12.0, -1.68, -83.0), 0.5, 0.53),
@@ -1615,31 +1633,31 @@ impl Renderer3D {
                 ("street_low_b", v3(36.0, -1.8, -60.0), -0.3, 0.72),
             ];
             for (bid, pos, yaw, sc) in placements {
-                if let Some(src) = metro.get(bid) {
+                if let Some(src) = showroom.get(bid) {
                     let xf = M4::translate(pos).mul(M4::rot_y(yaw)).mul(M4::scale(v3(sc, sc, sc)));
                     sky_cpu.append_transformed(src, xf, None);
                 }
             }
         }
         let showroom_skyline = sky_cpu.upload();
-        let coin = building_cpu
-            .get("modern_metro")
-            .and_then(|kit| kit.get("coin"))
-            .and_then(CpuMesh::upload);
+        let coin = showroom.get("coin").and_then(CpuMesh::upload);
         let coin_uses_atlas = coin.is_some();
 
         Ok(Self {
             shader,
             locs,
             white_tex,
-            horizon: make_horizon(reg),
+            horizon: make_horizon(reg,"shanghai_bund"),
+            horizon_id: "shanghai_bund".to_owned(),
             fx_tex: make_fx_tex(),
             handheld_mode,
             vehicles,
             ai_vehicles,
             riders,
             parts,
-            building_cpu,
+            livery,
+            rimmed,
+            visible_city:Vec::with_capacity(56),
             coin_mesh: coin.unwrap_or_else(make_coin_mesh),
             coin_uses_atlas,
             gate_mesh: make_gate_arch_mesh(),
@@ -1676,14 +1694,21 @@ impl Renderer3D {
         if self
             .baked
             .as_ref()
-            .is_some_and(|b| b.track_id == track.id && b.city_gp == city_gp)
+            .is_some_and(|b| b.track_id == track.id && b.city_gp == city_gp && b.mirrored==def.mirrored)
         {
             return;
         }
+        self.baked=None;
+        if self.horizon_id!=def.id {
+            self.horizon=None;
+            self.horizon=make_horizon(reg,&def.id);
+            self.horizon_id.clone_from(&def.id);
+        }
+        let kit=reg.kit(&def.kit);
+        let kit_meshes=city::blocks(kit,&track.buildings,self.handheld_mode);
         if let Some(arena) = track.arena {
-            let kit = reg.kit(&def.kit);
             let mut grouped = BTreeMap::<(i32, i32), CpuMesh>::new();
-            if let Some(kit_meshes) = self.building_cpu.get(&def.kit) {
+            {
                 for placement in &track.buildings {
                     if let Some(source) = kit_meshes.get(&placement.block_id) {
                         let region = (
@@ -1696,10 +1721,11 @@ impl Renderer3D {
             }
             let building_chunks = grouped
                 .into_values()
-                .filter_map(|mesh| mesh.upload().map(|gpu| (Bounds::of(&mesh), gpu, true)))
+                .filter_map(|mesh| Chunk::bake(&mesh,None,Kind::Landmark))
                 .collect();
             self.baked = Some(BakedTrack3D {
                 track_id: track.id.clone(),
+            mirrored:def.mirrored,
                 city_gp,
                 road_mesh: None,
                 road_tex: None,
@@ -1721,8 +1747,13 @@ impl Renderer3D {
         let mut prop_chunks: Vec<[CpuMesh; 2]> = (0..n_chunks).map(|_| Default::default()).collect();
         let chunk_of = |s: f32| ((s.max(0.0) / PROP_CHUNK_M) as usize).min(n_chunks - 1);
         let n = track.segs.len();
-        let kit = reg.kit(&def.kit);
-        let paving = paving::Paving::bake(track, city_gp, &kit.dir.join("paving.png"), self.handheld_mode);
+        let surface=|name:&str|{
+            let city=reg.root.join("tracks").join(&def.id).join(name);
+            if city.is_file(){return city}
+            let local=kit.dir.join(name);
+            if local.is_file(){local}else{reg.kit("modern_metro").dir.join(name)}
+        };
+        let paving=paving::Paving::bake(track,city_gp,&surface("paving.png"),self.handheld_mode);
         let inset = if paving.is_some() { paving::INSET } else { 0.0 };
         let tile_step = paving::tile_step(track);
 
@@ -1806,13 +1837,21 @@ impl Renderer3D {
                 );
             }
 
-            if !def.bridges.is_empty()
+            if def.id=="shanghai_bund"
                 && a.pos.y > 2.4
                 && !def.bridges.iter().any(|span| (span.start..=span.end).contains(&a.t))
             {
                 bridges::quay(right, a, b, i % 2 == 0);
             }
 
+            if a.pos.y.max(b.pos.y)>2.4 && def.id!="shanghai_bund"
+                && !def.bridges.iter().any(|span|(span.start..=span.end).contains(&a.t)){
+                for (side,group) in [(-1.0,&mut *left),(1.0,&mut *right)] {
+                    if !(city_gp && side*track.pit_range.2>0.0 && (track.pit_range.0-29.0..=track.pit_range.1+19.0).contains(&a.s)){
+                        bridges::parapet(group,a,b,side,i,def.id=="chongqing_8d");
+                    }
+                }
+            }
             // Put retroreflective arrows on the approach side of tight bends.
             if i % 4 == 0 {
                 let next4 = track.segs[(i + 5) % n];
@@ -1829,7 +1868,20 @@ impl Renderer3D {
             if a.pos.y > 0.6 || b.pos.y > 0.6 {
                 let skirt = [184, 192, 206, 255];
                 push_quad(left, b_l - up * 1.5, a_l - up * 1.5, a_l, b_l, -a.right, skirt);
-                push_quad(right, a_r - up * 1.5, b_r - up * 1.5, b_r, a_r, a.right, skirt);
+                push_quad(right, a_r - up * 1.5, b_r - b.up * 1.5, b_r, a_r, a.right, skirt);
+                if a.pos.y.max(b.pos.y)>4.0 {
+                    // Concrete soffit visible at the two Chongqing crossings.
+                    push_quad(left, a_l-up*1.5, b_l-b.up*1.5, b_r-b.up*1.5, a_r-up*1.5, -up, [78,89,106,255]);
+                    if i%8==0 && a.pos.y>5.0 && !def.bridges.iter().any(|span|(span.start..=span.end).contains(&a.t)) {
+                        let space=track.segs.iter().all(|lower| lower.pos.y>=a.pos.y-4.0 ||
+                            lower.pos.xz_dist_sq(a.pos)>(lower.half_width+5.8).powi(2));
+                        if space {
+                            let h=(a.pos.y-0.4)*0.5;
+                            push_box(left,v3(a.pos.x,h-1.1,a.pos.z),v3(1.35,h,1.35),[122,131,139,255]);
+                            push_box(left,a.pos-V3::UP*2.15,v3(1.8,0.68,1.8),[86,100,115,255]);
+                        }
+                    }
+                }
             }
 
             // City GP uses narrow blue painted markers to denote its DRS zones.
@@ -1939,6 +1991,14 @@ impl Renderer3D {
 
         if paving.is_some() {
             paving::boost_pads(&mut road, track);
+            for &[at,_] in &def.jumps {
+                paving::ramp(&mut road,track,at*track.total_len);
+            }
+            for bridge in &def.bridges {
+                for fraction in [bridge.start,bridge.end] {
+                    paving::expansion_joint(&mut road,track,fraction*track.total_len);
+                }
+            }
         } else {
             // Paint the boost arrows onto the racing surface, following its pitch and bank.
             for pad in &track.boost_pads {
@@ -1973,19 +2033,21 @@ impl Renderer3D {
         }
 
         let mut ground = CpuMesh::default();
+        // Keep the plaza below the low side of the banked carriageway.
+        let ground_y=track.segs.iter().map(|s|s.pos.y-(s.half_width+1.)*s.right.y.abs()-0.12).fold(-0.24,f32::min);
         if def.riverbanks.is_empty() || self.horizon.is_none() {
             push_flat_rect(
                 &mut ground,
                 [-650.0, 650.0],
                 [-650.0, 650.0],
-                -0.35,
+                ground_y,
                 [109, 142, 113, 255],
             );
         } else {
             // Leave the river open to the skyline's reflected shore. Buildings
             // stand on paved banks, with a separate island under the high-rises.
             for &[west, south, east, north] in &def.riverbanks {
-                let centre = v3((west + east) * 0.5, -1.5, (south + north) * 0.5);
+                let centre = v3((west + east) * 0.5, ground_y-1.26, (south + north) * 0.5);
                 let half = v3((east - west) * 0.5, 1.21, (north - south) * 0.5);
                 push_box(&mut ground, centre, half, [69, 88, 100, 255]);
                 // Short panels sample the fog at the actual distance of each
@@ -2000,39 +2062,47 @@ impl Renderer3D {
                             &mut ground,
                             [x(i), x(i + 1)],
                             [z(j), z(j + 1)],
-                            -0.24,
+                            ground_y,
                             [154, 147, 140, 255],
                         );
                     }
                 }
             }
             if def.id == "shanghai_bund" {
-                bridges::embankment(&mut ground, 46.0, -103.0, 150.0);
+                let sign=if def.mirrored {-1.} else {1.};
+                bridges::embankment(&mut ground, sign*46.0, -103.0, 150.0);
+                for (i,color) in [[107,121,129,255],[145,152,152,255],[191,179,151,255]].into_iter().enumerate(){
+                    let height=ground_y-0.78+i as f32*0.26;
+                    push_box(&mut ground,v3(sign*(49.5-i as f32*0.58),height,23.),v3(0.32,0.13,121.),color);
+                }
             }
         }
 
         // Merge roadside props and buildings that share the palette into one draw per stretch.
-        let palette_tex = load_texture_file(&kit.dir.join(&kit.palette));
-        let road_tex = load_texture_repeat(&kit.dir.join("road.png"));
+        let palette_tex = load_texture_file(&surface(&kit.palette));
+        let road_tex = load_texture_repeat(&surface("road.png"));
         if !GLES && !self.handheld_mode {
             for texture in road_tex.iter().chain(paving.iter().map(|edge| &edge.texture)) {
                 unsafe { ffi::SetTextureFilter(texture.tex, ffi::TextureFilter::TEXTURE_FILTER_ANISOTROPIC_4X as i32) };
             }
         }
-        let factor = if self.handheld_mode { 1 } else { 5 };
+        let factor = if self.handheld_mode { 1 } else { 2 };
         let mut grouped = BTreeMap::<(bool, i32, i32), CpuMesh>::new();
-        if let Some(kit_meshes) = self.building_cpu.get(&def.kit) {
-            for bp in &track.buildings {
+        let mut far_models=BTreeMap::<(bool,i32,i32),CpuMesh>::new();
+        {
+            for (idx,bp) in track.buildings.iter().enumerate() {
                 let Some(src) = kit_meshes.get(&bp.block_id) else {
                     continue;
                 };
-                // Landmarks span both riverbanks. Group nearby ones so they can leave the view separately.
+                // Cull each authored silhouette independently. Generic
+                // background towers can leave the view before a hero asset.
                 let bucket = if bp.chunk_idx == 999 {
-                    (
-                        true,
-                        (bp.pos.x / 128.0).floor() as i32,
-                        (bp.pos.z / 128.0).floor() as i32,
-                    )
+                    let is_hero=kit.blocks.iter().any(|b|b.id==bp.block_id && b.role=="landmark");
+                    let key=(true,if is_hero {1}else{0},idx as i32);
+                    if let Some(far)=kit_meshes.get(&format!("{}_far",bp.block_id)){
+                        append_building(far_models.entry(key).or_default(),far,bp);
+                    }
+                    key
                 } else {
                     let side = if self.handheld_mode {
                         let hint = ((bp.chunk_idx as f32 + 0.5) * PROP_CHUNK_M / track.seg_step) as usize;
@@ -2050,7 +2120,7 @@ impl Renderer3D {
                 append_building(entry, src, bp);
             }
         }
-        let white_uv = palette_white_uv(&kit.dir.join(&kit.palette));
+        let white_uv = palette_white_uv(&surface(&kit.palette));
         let mut bridge_meshes = Vec::new();
         for span in &def.bridges {
             let mut mesh = bridges::structure(track, span);
@@ -2087,9 +2157,7 @@ impl Renderer3D {
         }
         let mut building_chunks = Vec::new();
         for mesh in bridge_meshes {
-            if let Some(gpu) = mesh.upload() {
-                building_chunks.push((Bounds::of(&mesh), gpu, true));
-            }
+            if let Some(chunk)=Chunk::bake(&mesh,None,Kind::Bridge){building_chunks.push(chunk)}
         }
         if std::env::var_os("CITYCART_PROFILE_FRAMES").is_some() {
             let sizes: Vec<usize> = grouped.values().map(CpuMesh::tri_count).collect();
@@ -2104,10 +2172,9 @@ impl Renderer3D {
                 sizes
             );
         }
-        for ((landmark, _, _), cpu) in grouped {
-            if let Some(gpu) = cpu.upload() {
-                building_chunks.push((Bounds::of(&cpu), gpu, landmark));
-            }
+        for (key,cpu) in grouped {
+            let kind=match key { (true,1,_)=>Kind::Landmark,(true,_,_)=>Kind::Backdrop,_=>Kind::Street };
+            if let Some(chunk)=Chunk::bake(&cpu,far_models.get(&key),kind){building_chunks.push(chunk)}
         }
         let props_chunks = loose_props
             .into_iter()
@@ -2116,12 +2183,13 @@ impl Renderer3D {
 
         self.baked = Some(BakedTrack3D {
             track_id: track.id.clone(),
+            mirrored:def.mirrored,
             city_gp,
             road_mesh: road.upload(),
             road_tex,
             paving,
             ground_mesh: ground.upload(),
-            ground_tex: load_texture_repeat(&kit.dir.join("plaza.png")),
+            ground_tex: load_texture_repeat(&surface("plaza.png")),
             shadows,
             props_chunks,
             building_chunks,
@@ -2347,6 +2415,9 @@ impl Renderer3D {
         is_ghost: bool,
         fast_ai_lod: bool,
         showroom_shadow: bool,
+        boost: f32,
+        flame: Color,
+        cosmetics: crate::economy::Cosmetics,
     ) {
         let white = self.white_tex.tex;
 
@@ -2437,21 +2508,24 @@ impl Renderer3D {
             .get("socket_driver")
             .copied()
             .unwrap_or(v3(0.0, 0.82, -0.18));
-        let s_engine = vmodel
-            .sockets
-            .get("socket_engine")
-            .copied()
-            .unwrap_or(v3(0.0, 0.56, -0.45));
-        let s_exhaust = vmodel
-            .sockets
-            .get("socket_exhaust")
-            .copied()
-            .unwrap_or(v3(0.0, 0.44, -0.88));
-        let s_wing = vmodel
-            .sockets
-            .get("socket_wing")
-            .copied()
-            .unwrap_or(v3(0.0, 0.80, -0.82));
+        // Upgrade geometry is local to the chosen body's actual sockets.
+        // OFO has neither the four-wheel mounts nor the aero hardpoints.
+        let socket = |id: &str| vmodel.sockets.get(id).copied();
+        let engine = socket("socket_engine");
+        let wing = socket("socket_wing");
+        let exhaust = socket("socket_exhaust");
+        let nozzle_pair = socket("socket_fx_l").zip(socket("socket_fx_r"));
+        let upgrade_wheels = if bike || is_ghost || fast_ai_lod {
+            None
+        } else if cosmetics.rim {
+            self.rimmed.get(&upgrades[1])
+        } else if upgrades[1] > 1 {
+            reg.part_for_slot("wheels", upgrades[1])
+                .and_then(|p| self.parts.get(&p.id))
+        } else {
+            None
+        };
+        let upgrade_wheels = upgrade_wheels.map(|g| (g.mesh, g.tris));
         if let Some((mesh, tris)) = paint_mesh {
             self.draw_raw(mesh, tris, white, paint_col, world);
         }
@@ -2472,19 +2546,55 @@ impl Renderer3D {
                 }
                 unsafe { ffi::rlEnableBackfaceCulling() };
             }
+            if !is_ghost && vehicle_id == "kart_base" && (cosmetics.number.is_some() || cosmetics.vinyl.is_some()) {
+                if let Some(sheet) = self.livery.get(body_kit) {
+                    let span = sheet.select(cosmetics);
+                    self.draw_range(sheet.gpu.mesh, span, white, rgb(0xffffff), world);
+                }
+            }
+            if upgrade_wheels.is_some() && upgrades[1] == 4 {
+                self.set_f32(self.locs.emissive, 0.16 + 0.27 * boost);
+            }
             for (pivot, mesh, tris, is_front) in wheels {
                 let mut wm = world.mul(M4::translate(pivot));
                 if is_front {
                     wm = wm.mul(M4::rot_y(steer_visual));
                 }
                 wm = wm.mul(M4::rot_x(wheel_spin));
+                let (mesh, tris) = if let Some(replacement) = upgrade_wheels {
+                    // Rotate the outward face instead of reflecting it (which
+                    // would reverse winding). Ground contact fixes the radius.
+                    if pivot.x < 0. {
+                        wm = wm.mul(M4::rot_y(std::f32::consts::PI));
+                    }
+                    let radius = pivot.y / 0.303;
+                    let width = if vehicle.has_rider() {
+                        if is_front {
+                            0.284
+                        } else {
+                            0.338
+                        }
+                    } else if is_front {
+                        0.270
+                    } else {
+                        0.330
+                    };
+                    wm = wm.mul(M4::scale(v3(width / 0.30, radius, radius)));
+                    replacement
+                } else {
+                    (mesh, tris)
+                };
                 let wtint = if is_ghost { rgb(0x38BDF8) } else { rgb(0xFFFFFF) };
                 self.draw_raw(mesh, tris, white, wtint, wm);
+            }
+            if upgrade_wheels.is_some() && upgrades[1] == 4 {
+                self.set_f32(self.locs.emissive, 0.06);
             }
         }
 
         if !fast_ai_lod && vehicle.has_rider() {
             let driver = self.riders.model(driver_index, bike, showroom_shadow);
+            let span = driver.span(cosmetics.helmet);
             let seat = world.mul(M4::translate(s_driver));
             let lean = if bike {
                 0.0
@@ -2493,13 +2603,13 @@ impl Renderer3D {
             };
             let tint = if is_ghost { rgb(0x7DD3FC) } else { rgb(0xFFFFFF) };
             if showroom_shadow {
-                self.draw_portrait(driver.mesh, driver.tris, seat.mul(M4::rot_z(lean)));
+                self.draw_portrait(driver.gpu.mesh, span, seat.mul(M4::rot_z(lean)));
             } else {
                 self.set_f32(self.locs.rim_amt, 0.14);
                 self.set_f32(self.locs.portrait, 0.25);
-                self.draw_raw(
-                    driver.mesh,
-                    driver.tris,
+                self.draw_range(
+                    driver.gpu.mesh,
+                    span,
                     self.riders.atlas.tex,
                     tint,
                     seat.mul(M4::rot_z(lean)),
@@ -2517,26 +2627,85 @@ impl Renderer3D {
             }
         }
 
-        // Modular Upgrade Parts visible on sockets when upgraded (Lv2+)
+        // Level 1 is built into the shell. Reuse the static index buffer
+        // for deployment and lighting so no in-flight vertex data is edited.
         if !is_ghost && !fast_ai_lod && !bike {
-            let slot_sockets = [
-                ("engine", upgrades[0], s_engine, false),
-                ("nitro", upgrades[2], s_exhaust, false),
-                ("wing", upgrades[3], s_wing, true),
-            ];
-            for (slot_key, lv, sp, is_wing) in slot_sockets {
-                if lv >= 2 {
-                    if let Some(pdef) = reg.part_for_slot(slot_key, lv) {
-                        if let Some((pmesh, ptris)) = self.parts.get(&pdef.id).map(|g| (g.mesh, g.tris)) {
-                            let mut pm = world.mul(M4::translate(sp));
-                            if is_wing && drs_open {
-                                pm = pm.mul(M4::rot_x(-0.35));
-                            }
-                            pm = pm.mul(M4::scale(v3(0.78, 0.78, 0.78)));
-                            self.draw_raw(pmesh, ptris, white, rgb(0xFFFFFF), pm);
-                        }
+            let neutral = rgb(0xFFFFFF);
+            for (slot, level, mount) in [
+                ("engine", upgrades[0], engine),
+                ("nitro", upgrades[2], exhaust),
+                ("wing", upgrades[3], wing),
+            ] {
+                if level < 2 {
+                    continue;
+                }
+                let Some(mut pivot) = mount else { continue };
+                let Some(part) = reg.part_for_slot(slot, level) else {
+                    continue;
+                };
+                let Some((mesh, tris)) = self.parts.get(&part.id).map(|g| (g.mesh, g.tris)) else {
+                    continue;
+                };
+                let base = tris.saturating_sub(part.moving_triangles);
+                let mut scale = v3(1., 1., 1.);
+                if slot == "nitro" {
+                    if let Some((left, right)) = nozzle_pair {
+                        // Both cores are 0.294 m off-axis, 0.106 m behind the
+                        // exhaust mount in the kart. Fit the closed car as well.
+                        scale.x = (right.x - left.x).abs() / 0.588;
+                        scale.z = (pivot.z - (left.z + right.z) * 0.5).abs() / 0.106;
+                        pivot.y = (left.y + right.y) * 0.5;
                     }
                 }
+                let pm = world.mul(M4::translate(pivot)).mul(M4::scale(scale));
+                match (slot, level) {
+                    ("engine", 4) => {
+                        let pulse = (wheel_spin * 0.12).sin() * 0.10;
+                        self.set_f32(self.locs.emissive, 0.16 + boost * (0.54 + pulse));
+                        self.draw_raw(mesh, tris, white, neutral, pm);
+                    }
+                    ("nitro", 3) => {
+                        self.draw_range(mesh, 0..base, white, neutral, pm);
+                        if boost > 0.02 {
+                            let slider = pm.mul(M4::translate(v3(0., 0., 0.096 * (1. - boost))));
+                            self.set_f32(self.locs.emissive, 0.18 + boost * 0.52);
+                            self.draw_range(mesh, base..tris, white, neutral, slider);
+                        }
+                    }
+                    ("nitro", 4) => {
+                        let rings = (boost * 3.).ceil() as usize;
+                        let end = base + rings * (tris - base) / 3;
+                        self.set_f32(self.locs.emissive, 0.08 + boost * 0.70);
+                        self.draw_range(mesh, 0..end, white, neutral, pm);
+                    }
+                    ("wing", 3) if drs_open || boost > 0.02 => {
+                        self.draw_range(mesh, 0..base, white, neutral, pm);
+                        let hinge = v3(0., 0.35, -0.02);
+                        let open = if drs_open { 1. } else { boost };
+                        let flap = pm
+                            .mul(M4::translate(hinge))
+                            .mul(M4::rot_x(-0.46 * open))
+                            .mul(M4::translate(-hinge));
+                        self.draw_range(mesh, base..tris, white, neutral, flap);
+                    }
+                    ("wing", 4) => {
+                        self.draw_range(mesh, 0..base, white, neutral, pm);
+                        unsafe {
+                            ffi::rlEnableColorBlend();
+                            ffi::rlDisableDepthMask();
+                        }
+                        self.set_f32(self.locs.emissive, 0.63 + boost * 0.65);
+                        self.set_f32(self.locs.alpha_scale, 0.68 + boost * 0.26);
+                        self.draw_range(mesh, base..tris, white, flame, pm);
+                        self.set_f32(self.locs.alpha_scale, 1.);
+                        unsafe {
+                            ffi::rlEnableDepthMask();
+                            ffi::rlDisableColorBlend();
+                        }
+                    }
+                    _ => self.draw_raw(mesh, tris, white, neutral, pm),
+                }
+                self.set_f32(self.locs.emissive, 0.06);
             }
         }
 
@@ -2561,7 +2730,7 @@ impl Renderer3D {
     ) {
         let p = sim.player();
         let slip = p.slip_angle.abs();
-        if slip > 0.10 && p.speed > 14.0 {
+        if slip > 0.10 && p.speed > 14.0 && p.flight.height==0. {
             let road = road_pose(&sim.track, p);
             let mut wheel_l = v3(0.58, 0.047, -0.72);
             let mut wheel_r = v3(-0.58, 0.047, -0.72);
@@ -2786,10 +2955,23 @@ impl Renderer3D {
             0.0
         };
         let grid = grid * grid * (3.0 - 2.0 * grid);
+        // Follow the slope, not individual kerb hits. Aim into the next
+        // bend only while moving forward, leaving the steering unassisted.
+        let (grade, lead) = if sim.track.arena.is_some() {
+            (0.,V3::ZERO)
+        } else {
+            let here=sim.track.sample(p.s);
+            let following=sim.track.sample(p.s+18.);
+            let forward=here.fwd.dot(cam_fwd).max(0.)*(p.speed/25.).clamp(0.,1.);
+            let bend=cam_right.dot(following.fwd-here.fwd).clamp(-0.7,0.7);
+            (here.fwd.y.clamp(-0.3,0.3)*forward,cam_right*(bend*forward*1.9))
+        };
+        let bounce=if sim.motion_fx{p.flight.landing_pulse()}else{0.};
         let desired_cam = p.pos - cam_fwd * (6.8 + 2.8 * grid)
             + cam_right * (lat_swing + 1.5 * grid)
-            + v3(0.0, 3.4 + 2.2 * grid, 0.0);
-        let desired_tgt = p.pos + cam_fwd * 8.0 + v3(0.0, -0.2, 0.0);
+            + v3(0.0, 3.4 + 2.2 * grid - 5.0*grade + p.flight.height*0.44-bounce, 0.0);
+        let desired_tgt = p.pos + cam_fwd * 8.0 + lead
+            + v3(0.0, 0.12+6.0*grade+p.flight.height*0.5, 0.0);
         if snap {
             self.cam_pos = desired_cam;
             self.cam_target = desired_tgt;
@@ -2817,8 +2999,13 @@ impl Renderer3D {
         let kick = if sim.motion_fx { sim.fov_kick } else { 0.0 };
         let fovy = 57.0 + kick + 8.0 * grid;
         let view = RaceView::new(eye, self.cam_target, fovy, vp_w.max(1) as f32 / vp_h.max(1) as f32);
-        self.begin_pass(eye, self.cam_target, fovy, vp_x, vp_y, vp_w, vp_h, fog_col, 34.0, 252.0);
+        self.begin_pass(eye, self.cam_target, fovy, vp_x, vp_y, vp_w, vp_h, fog_col, 54.0, 336.0);
         self.bind_shadow_map(self.baked.as_ref().and_then(|baked| baked.shadows.as_ref()));
+        if matches!(sim.track_def.id.as_str(),"chongqing_8d"|"vegas_strip"|"gotham_rain"|"london_bridge"|"cyber_2077"){
+            self.set_vec3(self.locs.sun_col,[0.94,0.78,0.81]);
+            self.set_vec3(self.locs.shade_col,[0.49,0.48,0.70]);
+            self.set_vec3(self.locs.sky_col,[0.14,0.13,0.26]);
+        }
 
         let white = self.white_tex.tex;
         // 1. Static Ground, Textured Road, Props & Facade-Mapped City Chunks
@@ -2831,25 +3018,13 @@ impl Renderer3D {
                 .as_ref()
                 .map(|edge| (edge.mesh.mesh, edge.visible(&sim.track, p.s), edge.texture.tex));
             let rtex = baked.road_tex.as_ref().map(|t| t.tex).unwrap_or(white);
-            let pal = baked.palette_tex.as_ref().map(|t| t.tex).unwrap_or(white);
-            let (streets, landmarks) = if self.handheld_mode {
-                (84.0, 235.0)
-            } else {
-                (360.0, 520.0)
-            };
+            let streets=if self.handheld_mode {84.0} else {360.0};
             let visible_props: Vec<_> = baked
                 .props_chunks
                 .iter()
                 .filter(|(bounds, _)| view.sees(*bounds, streets))
                 .map(|(_, mesh)| (mesh.mesh, mesh.tris))
                 .collect();
-            let visible_buildings: Vec<_> = baked
-                .building_chunks
-                .iter()
-                .filter(|(bounds, _, landmark)| view.sees(*bounds, if *landmark { landmarks } else { streets }))
-                .map(|(_, mesh, _)| (mesh.mesh, mesh.tris))
-                .collect();
-
             if let Some((m, t)) = ground {
                 self.draw_raw(m, t, ground_tex, rgb(0xFFFFFF), M4::IDENTITY);
             }
@@ -2871,9 +3046,7 @@ impl Renderer3D {
             for (m, t) in visible_props {
                 self.draw_raw(m, t, white, rgb(0xFFFFFF), M4::IDENTITY);
             }
-            for (m, t) in visible_buildings {
-                self.draw_raw(m, t, pal, rgb(0xFFFFFF), M4::IDENTITY);
-            }
+
         }
 
         // Only Checkpoint Rush has checkpoint arches. Give the next one the strongest signal.
@@ -2916,7 +3089,7 @@ impl Renderer3D {
         let coin_tex = self
             .baked
             .as_ref()
-            .filter(|_| self.coin_uses_atlas && sim.track_def.kit == "modern_metro")
+            .filter(|_| self.coin_uses_atlas)
             .and_then(|track| track.palette_tex.as_ref())
             .map_or(white, |atlas| atlas.tex);
         self.set_f32(self.locs.emissive, 0.19);
@@ -2947,6 +3120,7 @@ impl Renderer3D {
         let racer_reach = if self.handheld_mode { 115.0 } else { 200.0 };
         let mut shadows = Vec::with_capacity(sim.racers.len());
         let mut exhausts = Vec::with_capacity(sim.racers.len());
+        let mut city_pending=true;
         for (ri, r) in sim.racers.iter().enumerate() {
             let bounds = Bounds {
                 center: r.pos + v3(0.0, 1.0, 0.0),
@@ -2968,7 +3142,8 @@ impl Renderer3D {
                 });
             }
             let boost_cue = if ri == 0 { sim.boost_fx } else { None };
-            let mut world = road.mul(M4::rot_z(r.roll));
+            let mut world = road.mul(M4::translate(v3(0.,r.flight.height,0.)))
+                .mul(M4::rot_x(r.flight.pitch())).mul(M4::rot_z(r.roll));
             if let Some((kind, age)) = boost_cue {
                 let ignition = boost_envelope(kind, age).1;
                 let lift = match kind {
@@ -3019,6 +3194,10 @@ impl Renderer3D {
                     },
                 });
             }
+            if r.style==AiStyle::Ghost && city_pending {
+                self.draw_city(&view,true);
+                city_pending=false;
+            }
             let fast_ai_lod = self.handheld_mode && ri > 0;
             self.draw_kart_instance(
                 reg,
@@ -3037,9 +3216,13 @@ impl Renderer3D {
                 r.style == AiStyle::Ghost,
                 fast_ai_lod,
                 false,
+                power.max(cue_power).clamp(0., 1.),
+                parse_hex_color(&r.flame_hex),
+                r.cosmetics,
             );
         }
 
+        if city_pending {self.draw_city(&view,false);}
         let forward = (self.cam_target - eye).norm();
         let right = forward.cross(V3::UP).norm();
         let fx_view = FxView {
@@ -3052,12 +3235,12 @@ impl Renderer3D {
         self.end_pass(fb_w, fb_h);
     }
 
-    fn draw_portrait(&mut self, mesh: ffi::Mesh, tris: usize, model: M4) {
+    fn draw_portrait(&mut self, mesh: ffi::Mesh, span: std::ops::Range<usize>, model: M4) {
         self.set_f32(self.locs.rim_amt, 0.055);
         self.set_f32(self.locs.portrait, 1.0);
         self.set_f32(self.locs.mip_bias, -0.45);
         unsafe { ffi::rlDisableBackfaceCulling() };
-        self.draw_raw(mesh, tris, self.riders.atlas.tex, rgb(0xFFFFFF), model);
+        self.draw_range(mesh, span, self.riders.atlas.tex, rgb(0xFFFFFF), model);
         unsafe { ffi::rlEnableBackfaceCulling() };
         self.set_f32(self.locs.mip_bias, 0.0);
         self.set_f32(self.locs.portrait, 0.0);
@@ -3095,14 +3278,15 @@ impl Renderer3D {
             self.set_f32(self.locs.panorama, 0.);
             let driver = &self.riders.studio[driver_index % self.riders.studio.len()];
             let base = M4::translate(v3(0., 0.395, 0.)).mul(M4::rot_y(orbit_yaw));
-            self.draw_portrait(driver.mesh, driver.tris, base);
+            self.draw_portrait(driver.gpu.mesh, driver.span(kart.cosmetics.helmet), base);
             self.end_pass(fb_w, fb_h);
             return;
         }
-        if self.baked.is_none() {
-            let sh = reg.track("shanghai_bund");
+        if self.baked.as_ref().is_none_or(|b|b.track_id!="shanghai_bund" || b.mirrored) {
+            if let Some(sh) = reg.tracks.iter().find(|d|d.id=="shanghai_bund"){
             let geom = TrackGeom::build(sh, reg.kit(&sh.kit));
             self.ensure_track_baked(reg, sh, &geom, false);
+            }
         }
 
         if reg.vehicle(&kart.vehicle_id).bicycle() && cam.fov >= 38.0 {
@@ -3156,6 +3340,9 @@ impl Renderer3D {
             false,
             false,
             true,
+            0.,
+            parse_hex_color(&kart.flame),
+            kart.cosmetics,
         );
 
         self.end_pass(fb_w, fb_h);

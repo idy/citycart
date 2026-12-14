@@ -1,0 +1,118 @@
+id = "nyc_times"
+name = "New York · Times Square Crossing"
+name_zh = "纽约 · 时代广场大桥"
+region = "us"
+license = "l3"
+kit = "modern_metro"
+is_lab = false
+default_laps = 2
+f1_laps = 4
+road_width = 16.0
+sky_top = "#517CB2"
+sky_horizon = "#F5D1A1"
+fog_color = "#AEBFD2"
+gold_ms = 94000
+silver_ms = 108000
+bronze_ms = 121000
+checkpoint_bonus_s = 10.0
+initial_rush_s = 19.0
+building_density = 0.93
+
+# Brooklyn main span, 32 m summit, then a pair of right angles at Times Square.
+# The park arch sits directly on the route. No optional branch cuts a gate.
+
+# Main route [x, height, z, width multiplier, bank in degrees].
+points = [
+  [   0.000,  0.0,    0.000, 1.08,  0.0],
+  [   0.000,  3.0,   48.584, 1.06,  0.0],
+  [   0.000, 16.0,  125.078, 1.02,  0.0],
+  [   0.000, 27.0,  196.404, 1.00,  0.0],
+  [   0.000, 32.0,  257.392, 1.00,  0.0],
+  [   0.000, 26.0,  323.549, 1.00,  0.0],
+  [  -1.034, 14.0,  387.639, 1.02, -1.0],
+  [ -19.640,  6.0,  444.493, 1.05, -3.0],
+  [ -72.359,  1.7,  466.200, 1.05, -3.0],
+  [-156.089,  0.3,  466.200, 1.00, -1.0],
+  [-241.887,  0.2,  466.200, 1.00, -1.0],
+  [-292.538,  0.0,  448.627, 1.07, -2.0],
+  [-312.179,  0.0,  404.178, 1.04, -2.0],
+  [-312.179,  0.0,  304.943, 1.00, -1.0],
+  [-292.538,  0.2,  243.954, 1.02, -2.0],
+  [-247.055,  0.2,  217.078, 1.04, -2.0],
+  [-192.269,  0.3,  179.864, 1.02,  2.0],
+  [-173.662,  0.3,  133.348, 1.03,  2.0],
+  [-173.662,  0.3,   28.944, 1.00,  0.0],
+  [-173.662,  0.3,  -70.292, 0.99,  0.0],
+  [-173.662,  0.3, -141.617, 0.98,  0.0],
+  [-158.157,  0.3, -201.572, 1.03, -2.0],
+  [-107.505,  0.3, -229.482, 1.05, -2.0],
+  [ -55.820,  0.3, -228.449, 1.04, -2.0],
+  [ -12.404,  0.2, -189.168, 1.07, -1.0],
+  [   0.000,  0.1, -143.685, 1.08,  0.0],
+  [   0.000,  0.0,  -70.292, 1.08,  0.0],
+]
+
+drs_zones = [[0.022, 0.203], [0.622, 0.761]]
+pit_lane = [0.919, 0.988, -10.7]
+checkpoints = [0.068, 0.180, 0.296, 0.407, 0.523, 0.641, 0.775, 0.882]
+boost_pads = [[0.041, 0.0], [0.196, 1.6], [0.318, -1.9], [0.468, 1.4], [0.674, 0.0], [0.901, 1.5]]
+
+riverbanks = [
+  [-236.0, -298.0, 120.0, 44.0],
+  [-419.0, 44.0, -134.0, 384.0],
+  [-419.0, 384.0, 126.0, 566.0],
+]
+
+[[bridges]]
+style = "suspension"
+start = 0.021
+end = 0.218
+
+
+[[landmarks]]
+block = "ny_bridge"
+pos = [0.00, 0.00, 208.00]
+yaw_deg = 0.0
+scale = 1.00
+
+[[landmarks]]
+block = "ny_square"
+pos = [-360.00, 0.00, 470.00]
+yaw_deg = 90.0
+scale = 1.00
+
+[[landmarks]]
+block = "ny_deco"
+pos = [-16.00, 0.00, 527.00]
+yaw_deg = 178.0
+scale = 1.00
+
+[[landmarks]]
+block = "ny_park"
+pos = [-173.66, 0.30, -46.00]
+yaw_deg = 0.0
+scale = 1.00
+
+[[landmarks]]
+block = "ny_deco"
+pos = [-164.00, 0.00, -265.00]
+yaw_deg = 10.0
+scale = 0.75
+
+[[landmarks]]
+block = "tower_glass_a"
+pos = [-328.00, 0.00, 521.00]
+yaw_deg = 143.0
+scale = 1.28
+
+[[landmarks]]
+block = "tower_glass_b"
+pos = [-266.00, 0.00, 508.00]
+yaw_deg = 191.0
+scale = 1.06
+
+[[landmarks]]
+block = "tower_glass_a"
+pos = [-52.00, 0.00, 544.00]
+yaw_deg = 146.0
+scale = 1.45

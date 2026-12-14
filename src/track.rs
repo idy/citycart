@@ -5,6 +5,31 @@
 use crate::m3::{v3, V3};
 use crate::registry::{BuildingKitDef, TrackDef};
 
+impl TrackDef {
+    /// Reflect across the YZ plane. The order around the lap and all
+    /// distance markers stay intact. A second reflection restores the route.
+    pub fn mirrored_copy(&self) -> Self {
+        let mut route = self.clone();
+        route.mirrored = !route.mirrored;
+        for p in &mut route.points {
+            p[0] = -p[0];
+            p[4] = -p[4];
+        }
+        for landmark in &mut route.landmarks {
+            landmark.pos[0] = -landmark.pos[0];
+            landmark.yaw_deg = -landmark.yaw_deg;
+        }
+        for bank in &mut route.riverbanks {
+            (bank[0], bank[2]) = (-bank[2], -bank[0]);
+        }
+        route.pit_lane[2] = -route.pit_lane[2];
+        for pad in &mut route.boost_pads {
+            pad[1] = -pad[1];
+        }
+        route
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TrackSeg {
     pub pos: V3,
@@ -246,9 +271,35 @@ impl TrackGeom {
 
         // Deterministic roadside buildings + landmarks (batched into 40m chunks by render3d)
         let mut buildings = Vec::new();
-        let roadside_blocks: Vec<&str> = kit.blocks.iter().filter(|b| b.role == "roadside").map(|b| b.id.as_str()).collect();
+        // Select architecture within a shared regional atlas. Common
+        // buildings remain available to every circuit in the region.
+        let district = match def.id.as_str() {
+            "beijing_axis"=>"bj_", "chongqing_8d"=>"cq_", "nyc_times"=>"ny_",
+            "vegas_strip"=>"lv_", "sf_goldengate"=>"sf_", "paris_arc"=>"paris_",
+            "london_bridge"=>"london_", "monaco_gp"=>"monaco_",
+            "gotham_rain"=>"gotham_", "cyber_2077"=>"cyber_", _=>"street_",
+        };
+        let mut roadside_blocks:Vec<&str>=kit.blocks.iter().filter(|b|
+            b.role=="roadside" && (b.id.starts_with(district) || b.id.starts_with("shared_")))
+            .map(|b|b.id.as_str()).collect();
+        if roadside_blocks.is_empty() {
+            roadside_blocks.extend(kit.blocks.iter().filter(|b|b.role=="roadside").map(|b|b.id.as_str()));
+        }
+        // Test in landmark-local coordinates so a courtyard or tree can
+        // never be scattered in the gate aperture or inside a clock house.
+        let landmarks:Vec<_> = def.landmarks.iter().filter_map(|l|{
+            let b=kit.blocks.iter().find(|b|b.id==l.block)?;
+            let (s,c)=l.yaw_deg.to_radians().sin_cos();
+            Some((l.pos, s,c,0.5*b.footprint[0]*l.scale,0.5*b.footprint[1]*l.scale))
+        }).collect();
+        let clear_of_landmark=|p:V3,r:f32|landmarks.iter().all(|(org,s,c,w,d)|{
+            let (x,z)=(p.x-org[0],p.z-org[2]);
+            (c*x-s*z).abs()>w+r || (s*x+c*z).abs()>d+r
+        });
         let skyline_blocks: Vec<&str> = kit.blocks.iter().filter(|b| b.role == "skyline").map(|b| b.id.as_str()).collect();
         let step_m = if def.building_density > 0.5 { 18.0 } else { 42.0 };
+        let street_prop=kit.blocks.iter().find(|b| b.role=="prop" && b.id.starts_with(district))
+            .map_or("barrier_neon",|b|b.id.as_str());
         let mut cur_s = 12.0;
         let mut seed = 101u32;
         let mut previous_store = [None; 2];
@@ -256,14 +307,15 @@ impl TrackGeom {
             let seg = Self::sample_at(&segs, total_len, cur_s);
             let chunk_idx = (cur_s / 40.0) as usize;
             let yaw = seg.fwd.x.atan2(seg.fwd.z);
-            for side in [-1.0f32, 1.0f32] {
+            for local_side in [-1.0f32, 1.0f32] {
+                let side=if def.mirrored {-local_side} else {local_side};
                 seed = seed.wrapping_add(1);
                 let h = hash_u32(seed);
                 // The bridge deck has its own railings and supports.
                 if def.bridges.iter().any(|span| (span.start..=span.end).contains(&seg.t)) {
                     continue;
                 }
-                let pit_side = side < 0.0 && cur_s >= pit_range.0 - 14.0 && cur_s <= pit_range.1 + 14.0;
+                let pit_side = local_side < 0.0 && cur_s >= pit_range.0 - 14.0 && cur_s <= pit_range.1 + 14.0;
                 // Check clearance against every other track segment so buildings never intersect road!
                 let offset = seg.half_width + if pit_side { 14.8 } else { 9.5 };
                 let cand = seg.pos + seg.right * (side * offset);
@@ -285,12 +337,13 @@ impl TrackGeom {
                 };
                 // Streetlamp & lush tree on sidewalk every step (every 2nd step on opposite side for clean rhythm)
                 let furniture = seg.pos + seg.right * (side * (seg.half_width + 3.4)) + seg.up * 0.18;
-                if !pit_side {
+                let high_deck = seg.pos.y > 4.5;
+                if !pit_side && !high_deck && clear_of_landmark(furniture,1.5) {
                     let tree = (cur_s as u32 / 18 + u32::from(side > 0.0)) % 2 == 0;
                     let (model, pos) = if tree {
                         ("streetlamp_tree", furniture)
                     } else {
-                        ("barrier_neon", furniture - seg.right * (side * 0.8))
+                        (street_prop, furniture - seg.right * (side * 0.8))
                     };
                     buildings.push(BuildingPlacement {
                         block_id: model.into(),
@@ -301,9 +354,21 @@ impl TrackGeom {
                     });
                 }
                 // Leave the water side of the embankment open to the skyline.
-                let waterfront = !def.riverbanks.is_empty() && seg.pos.y > 2.4 && side > 0.0;
+                let waterfront = !def.riverbanks.is_empty() && seg.pos.y > 2.4 && local_side > 0.0;
+                // Frame the skyline on the two bridge approaches and keep
+                // shops back from the sight line across the southern basin.
+                if def.id == "shanghai_bund" && (if local_side > 0.0 {
+                    (135.0..=200.0).contains(&cur_s) || (850.0..=930.0).contains(&cur_s)
+                } else {
+                    (415.0..=512.0).contains(&cur_s) || (572.0..=643.0).contains(&cur_s)
+                        || (865.0..=938.0).contains(&cur_s)
+                }) { continue; }
                 if !waterfront && !roadside_blocks.is_empty() && (h % 100) < (def.building_density * 100.0) as u32 {
-                    let bid = if (h % 5 == 0) && !skyline_blocks.is_empty() {
+                    let open_sky=def.id!="beijing_axis" && !def.landmarks.iter().any(|l|{
+                        matches!(l.block.as_str(),"cq_metro"|"cq_hongya")
+                            && cand.xz_dist_sq(v3(l.pos[0],0.,l.pos[2]))<50.*50.
+                    });
+                    let bid = if open_sky && (h % 5 == 0) && !skyline_blocks.is_empty() {
                         skyline_blocks[(h as usize) % skyline_blocks.len()]
                     } else {
                         let previous = &mut previous_store[usize::from(side > 0.0)];
@@ -315,6 +380,13 @@ impl TrackGeom {
                         roadside_blocks[pick]
                     };
                     let sc = 0.92 + ((h >> 8) % 28) as f32 * 0.01;
+                    let size = kit.blocks.iter().find(|b|b.id==bid).unwrap().footprint;
+                    let depth=size[1]*sc*0.5;
+                    let cand=cand + seg.right*(side*(depth-4.55).max(0.));
+                    if !clear_of_landmark(cand, size[0].max(size[1])*sc*0.55) {continue}
+                    if !def.riverbanks.is_empty() && !def.riverbanks.iter().any(|&[x0,z0,x1,z1]| {
+                        cand.x>=x0 && cand.x<=x1 && cand.z>=z0 && cand.z<=z1
+                    }) {continue}
                     buildings.push(BuildingPlacement {
                         block_id: bid.into(),
                         pos: v3(cand.x, 0.0, cand.z),

@@ -1,0 +1,27 @@
+# Increase version only when the rounds or scoring change. A missing track
+# keeps this cup unavailable without discarding the player's previous results.
+[[cups]]
+id = "east"
+name = "Eastern Cup"
+name_zh = "东方杯"
+version = 1
+champion_coins = 1200
+paint = "#FF7143"
+rounds = [
+    { track = "shanghai_bund", mode = "CheckpointRush" },
+    { track = "beijing_axis", mode = "Knockout" },
+    { track = "chongqing_8d", mode = "CityF1GP" },
+]
+
+[[cups]]
+id = "west"
+name = "North America Cup"
+name_zh = "北美杯"
+version = 1
+champion_coins = 1600
+paint = "#30B6E8"
+rounds = [
+    { track = "nyc_times", mode = "CheckpointRush" },
+    { track = "vegas_strip", mode = "CityF1GP" },
+    { track = "sf_goldengate", mode = "Knockout" },
+]

@@ -3,7 +3,11 @@
 //! Time Attack, Checkpoint Rush, Knockout, City F1 GP w/ Q1 + Pit Stop + DRS,
 //! World Tour Cup) and 11 License Exams across L3/L2/L1/PRO.
 
-use crate::economy::{ComputedStats, KartInstance, LicenseTier, RaceMode, SaveData, SpeedClass};
+pub use crate::cups::TourState;
+use crate::cups::{classify, CupClock, CupProgress};
+use crate::economy::{
+    ComputedStats, GhostSetup, KartInstance, LicenseTier, RaceMode, SaveData, SpeedClass, UpgradeLevels,
+};
 use crate::m3::{v3, wrap_angle, V3};
 use crate::registry::{Registry, TrackDef, VehicleDef};
 use crate::track::{PracticeArena, TrackGeom};
@@ -140,6 +144,7 @@ impl GhostCursor {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Technique {
+    LandingBoost,
     Drift,
     MiniBoost,
     DoubleBoost,
@@ -156,6 +161,8 @@ pub enum Technique {
 impl Technique {
     pub fn label(self, zh: bool) -> &'static str {
         match (self, zh) {
+            (Technique::LandingBoost, true) => "落地喷",
+            (Technique::LandingBoost, false) => "LANDING BOOST",
             (Technique::Drift, true) => "漂移",
             (Technique::Drift, false) => "DRIFT",
             (Technique::MiniBoost, true) => "小喷",
@@ -193,6 +200,9 @@ pub enum AiStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SfxEvent {
+    Land,
+    Bell,
+    Lift,
     CountdownBeep,
     CountdownGo,
     LaunchBoost,
@@ -245,12 +255,18 @@ pub enum ParticleKind {
     CoinBurst,
 }
 
+mod flight;
+#[cfg(test)]
+mod routes;
+
 #[derive(Clone, Debug)]
 pub struct Racer {
+    pub flight: flight::Flight,
     pub id: usize,
     pub name: String,
     pub vehicle_id: String,
     pub body_kit: usize,
+    pub cosmetics: crate::economy::Cosmetics,
     pub paint_hex: String,
     pub flame_hex: String,
     pub style: AiStyle,
@@ -357,6 +373,11 @@ impl Racer {
             } else {
                 0
             },
+            cosmetics: if style == AiStyle::Player {
+                kart.cosmetics
+            } else {
+                Default::default()
+            },
             paint_hex: kart.paint.clone(),
             flame_hex: kart.flame.clone(),
             style,
@@ -379,6 +400,7 @@ impl Racer {
             steer_smooth: 0.0,
             steer_visual: 0.0,
             roll: 0.0,
+            flight: flight::Flight::default(),
             seg_hint: 0,
             s: s0,
             lateral: start_lat,
@@ -796,14 +818,9 @@ pub struct RaceOutcome {
     pub tour_round_done: bool,
     pub tour_finished: bool,
     pub tour_points_table: Vec<(String, u32)>,
+    pub cup_result: Option<CupProgress>,
     pub headline: String,
     pub headline_zh: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct TourState {
-    pub round: usize,     // 0, 1, 2
-    pub scores: [u32; 4], // Player, AI1, AI2, AI3
 }
 
 pub struct RaceSession {
@@ -829,6 +846,8 @@ pub struct RaceSession {
     pub f1_grid_place: usize,
     pub exam_id: Option<&'static str>,
     pub tour: Option<TourState>,
+    cup_clocks: [CupClock; 4],
+    ghost_config: Option<(SpeedClass, bool)>,
     pub novice_assist: bool,
 
     pub recorder: GhostTape,
@@ -870,14 +889,23 @@ impl RaceSession {
         exam_id: Option<&'static str>,
         tour: Option<TourState>,
     ) -> Self {
+        let track_id = match (&tour, mode) {
+            (Some(t), RaceMode::Tournament) => &t.station().track,
+            (None, RaceMode::Tournament) | (Some(_), _) => panic!("inconsistent cup request"),
+            // Legacy Practice → Quick Race callers supplied the arena ID.
+            (None, RaceMode::StreetRace) if track_id == "drift_lab" => "shanghai_bund",
+            _ => track_id,
+        };
         let requested = reg.track(track_id);
-        let lab = mode == RaceMode::DriftLab;
-        let track_def = if requested.is_lab == lab {
-            requested
+        assert_eq!(requested.is_lab, mode == RaceMode::DriftLab);
+        let mirror = save.mirrored && save.mirror_unlocked && exam_id.is_none() && tour.is_none() && !requested.is_lab;
+        let track_def = if mirror {
+            requested.mirrored_copy()
         } else {
-            reg.tracks.iter().find(|track| track.is_lab == lab).unwrap_or(&reg.tracks[0])
-        }.clone();
-        let ref_sectors = save.records.get(&track_def.id).map_or([0; 3], |r| r.best_sectors);
+            requested.clone()
+        };
+        let record = save.records.get(&track_def.record_key());
+        let ref_sectors = record.map_or([0; 3], |r| r.best_sectors);
         let kit = reg.kit(&track_def.kit);
         let track = TrackGeom::build(&track_def, kit);
         let class = save.license.speed_class();
@@ -885,23 +913,18 @@ impl RaceSession {
         let kart = save.active_kart().clone();
         let vdef = reg.vehicle(&kart.vehicle_id).clone();
 
-        let (eff_mode, f1_phase, total_laps) = match (mode, &tour) {
-            (RaceMode::Tournament, Some(ts)) => match ts.round {
-                0 => (RaceMode::CheckpointRush, F1Phase::None, 99),
-                1 => (RaceMode::Knockout, F1Phase::None, 3),
-                _ => (RaceMode::CityF1GP, F1Phase::GrandPrix, track_def.f1_laps),
-            },
-            (RaceMode::CityF1GP, _) => (RaceMode::CityF1GP, F1Phase::Qualifying, 1),
-            (RaceMode::DriftLab, _) => (RaceMode::DriftLab, F1Phase::None, 0),
-            (RaceMode::CheckpointRush, _) => (RaceMode::CheckpointRush, F1Phase::None, 99),
-            (RaceMode::Knockout, _) => (RaceMode::Knockout, F1Phase::None, 3),
-            (RaceMode::StreetRace, _) => (RaceMode::StreetRace, F1Phase::None, 3),
-            (RaceMode::TimeAttack, _) => (
-                RaceMode::TimeAttack,
+        let eff_mode = tour.as_ref().map_or(mode, |t| t.station().mode);
+        let (f1_phase, total_laps) = match eff_mode {
+            RaceMode::CityF1GP if tour.is_some() => (F1Phase::GrandPrix, track_def.f1_laps),
+            RaceMode::CityF1GP => (F1Phase::Qualifying, 1),
+            RaceMode::DriftLab => (F1Phase::None, 0),
+            RaceMode::CheckpointRush => (F1Phase::None, 99),
+            RaceMode::Knockout | RaceMode::StreetRace => (F1Phase::None, 3),
+            RaceMode::TimeAttack => (
                 F1Phase::None,
                 if exam_id.is_some() { 2 } else { track_def.default_laps },
             ),
-            (RaceMode::Tournament, None) => (RaceMode::CheckpointRush, F1Phase::None, 99),
+            RaceMode::Tournament => unreachable!("validated cup mode"),
         };
 
         let mut racers = Vec::new();
@@ -930,25 +953,28 @@ impl RaceSession {
 
         let mut ghost_cursor = None;
         let mut ghost_racer_idx = None;
+        let mut ghost_config = None;
         if eff_mode == RaceMode::TimeAttack {
-            let replay = save
-                .records
-                .get(&track_def.id)
-                .and_then(|record| record.current_ghost().map(|ghost| (record.best_ms, ghost)));
+            let replay = record
+                .and_then(|r| r.current_ghost().map(|ghost| (r.best_ms, ghost)))
+                .filter(|(_, g)| g.compatible(&track_def));
             if let Some((best_ms, ghost)) = replay {
+                let mut old = kart.clone();
+                if let Some(setup) = &ghost.setup {
+                    old.vehicle_id.clone_from(&setup.vehicle_id);
+                    old.upgrades = setup.upgrades.clone();
+                    old.clunker = setup.clunker;
+                    ghost_config = Some((setup.class, setup.assist));
+                }
                 let tape = GhostTape::from_bytes(&ghost.inputs);
-                if !tape.runs.is_empty() {
-                    let name = if best_ms == Some(ghost.time_ms) { "PB GHOST" } else { "GHOST" };
-                    let mut racer = Racer::spawn(
-                        1,
-                        name.into(),
-                        AiStyle::Ghost,
-                        &kart,
-                        &vdef,
-                        &track,
-                        player_start_s,
-                        0.0,
-                    );
+                let def = reg.vehicles.iter().find(|v| v.id == old.vehicle_id);
+                if let Some(def) = def.filter(|_| !tape.runs.is_empty()) {
+                    let name = if best_ms == Some(ghost.time_ms) {
+                        "PB GHOST"
+                    } else {
+                        "GHOST"
+                    };
+                    let mut racer = Racer::spawn(1, name.into(), AiStyle::Ghost, &old, def, &track, player_start_s, 0.);
                     racer.paint_hex = "#38BDF8".into();
                     ghost_racer_idx = Some(racers.len());
                     racers.push(racer);
@@ -957,7 +983,8 @@ impl RaceSession {
             }
         }
 
-        let spawn_ai = matches!(eff_mode, RaceMode::Knockout | RaceMode::StreetRace)
+        let spawn_ai = tour.is_some()
+            || matches!(eff_mode, RaceMode::Knockout | RaceMode::StreetRace)
             || (eff_mode == RaceMode::CityF1GP && f1_phase == F1Phase::GrandPrix);
         if spawn_ai {
             Self::push_ai_grid(reg, &track, &mut racers, 3, ai_tier);
@@ -993,6 +1020,8 @@ impl RaceSession {
             f1_grid_place: 2,
             exam_id,
             tour,
+            cup_clocks: Default::default(),
+            ghost_config,
             novice_assist: save.novice_boost_assist,
             recorder: GhostTape::default(),
             ghost_cursor,
@@ -1048,15 +1077,7 @@ impl RaceSession {
     }
 
     pub fn effective_mode(&self) -> RaceMode {
-        if let (RaceMode::Tournament, Some(ts)) = (self.mode, &self.tour) {
-            match ts.round {
-                0 => RaceMode::CheckpointRush,
-                1 => RaceMode::Knockout,
-                _ => RaceMode::CityF1GP,
-            }
-        } else {
-            self.mode
-        }
+        self.tour.as_ref().map_or(self.mode, |t| t.station().mode)
     }
 
     pub fn player(&self) -> &Racer {
@@ -1120,7 +1141,7 @@ impl RaceSession {
             if r.s >= ps0 - 24.0 && r.s <= ps1 {
                 target_lat = plat;
             } else if dist_to_pit < 75.0 {
-                target_lat = -target_seg.half_width * 0.72;
+                target_lat = plat.signum()*target_seg.half_width * 0.72;
             }
         } else if r.style == AiStyle::Blocker && idx > 0 {
             let p = &self.racers[0];
@@ -1289,9 +1310,9 @@ impl RaceSession {
         self.resolve_kart_contacts();
 
         // Coin collection (player only)
-        let p_pos = self.racers[0].pos;
+        let p_pos = self.racers[0].pos + V3::UP*self.racers[0].flight.height;
         for (ci, coin) in self.track.coins.iter().enumerate() {
-            if !self.coin_taken[ci] && p_pos.xz_dist_sq(coin.pos) < 3.6 * 3.6 {
+            if !self.coin_taken[ci] && (p_pos.y-coin.pos.y).abs()<3.0 && p_pos.xz_dist_sq(coin.pos) < 3.6 * 3.6 {
                 self.coin_taken[ci] = true;
                 self.racers[0].coins_collected += coin.value;
                 self.sfx_queue.push_back(SfxEvent::CoinPickup);
@@ -1357,6 +1378,7 @@ impl RaceSession {
                 let a = &mut left[i];
                 let b = &mut right[0];
                 let delta = b.pos - a.pos;
+                if (a.flight.height-b.flight.height).abs()>0.85 {continue;}
                 let dist_sq = delta.x * delta.x + delta.z * delta.z;
                 if dist_sq >= 1.65 * 1.65 || delta.y.abs() > 1.0 {
                     continue;
@@ -1416,7 +1438,8 @@ impl RaceSession {
             });
         }
         let tangent = normal.cross(V3::UP);
-        for k in 0..5 {
+        let count = if self.player().upgrade_levels[1]>=3 && self.player().wall_sliding {8} else {5};
+        for k in 0..count {
             if self.particles.len() >= 110 {
                 break;
             }
@@ -1475,7 +1498,12 @@ impl RaceSession {
     ) {
         let is_player = idx == 0;
         let is_ghost = self.racers[idx].style == AiStyle::Ghost;
-        let class_top = self.class.cruise_mps();
+        let (class, assist) = if is_ghost {
+            self.ghost_config.unwrap_or((self.class, self.novice_assist))
+        } else {
+            (self.class, self.novice_assist)
+        };
+        let class_top = class.cruise_mps();
 
         // 1. Check launch boost window right after GO!
         if !self.racers[idx].launch_checked {
@@ -1489,6 +1517,7 @@ impl RaceSession {
                 self.racers[idx].mini_boost_power = bonus;
                 self.racers[idx].trigger_tech(Technique::LaunchBoost);
                 if is_player {
+                    if self.racers[idx].vehicle_def.bicycle(){self.sfx_queue.push_back(SfxEvent::Bell);}
                     self.boost_feedback(BoostFxKind::Launch);
                     self.cam_shake = 0.35;
                 }
@@ -1611,7 +1640,9 @@ impl RaceSession {
 
         let was_drifting = self.racers[idx].drifting;
         let cut_count = self.racers[idx].cut_count;
-        self.racers[idx].update_drift(inp, class_top);
+        if !self.racers[idx].flight.airborne {
+            self.racers[idx].update_drift(inp, class_top);
+        }
         if is_player {
             if self.racers[idx].cut_count > cut_count {
                 self.sfx_queue.push_back(SfxEvent::DriftCut);
@@ -1623,8 +1654,8 @@ impl RaceSession {
         // Fire Mini-Boost or Double-Boost on throttle tap (or auto-assist in Novice mode)
         let fire_tap = throttle_edge
             || self.racers[idx].mini_tap_buffer > 0.0
-            || (is_player
-                && self.novice_assist
+            || ((is_player || is_ghost)
+                && assist
                 && inp.throttle
                 && self.racers[idx].mini_window > 0.0
                 && self.racers[idx].mini_window < 0.34);
@@ -1656,7 +1687,8 @@ impl RaceSession {
             }
         }
 
-        self.racers[idx].update_steering(steer_f);
+        let steering=if self.racers[idx].flight.airborne {steer_f*0.38}else{steer_f};
+        self.racers[idx].update_steering(steering);
 
         // 7. Longitudinal acceleration & top speed envelope
         let tire_factor = if eff_mode == RaceMode::CityF1GP {
@@ -1694,7 +1726,9 @@ impl RaceSession {
         let top_speed = class_top * self.racers[idx].stats.speed_mult * tire_factor * ai_pace * boost_mult * drift_drag;
         let accel = 32.0 * self.racers[idx].stats.speed_mult * if boost_mult > 1.05 { 1.65 } else { 1.0 };
 
-        if inp.throttle || boost_mult > 1.15 {
+        if self.racers[idx].flight.airborne {
+            self.racers[idx].speed*=1.-0.025*SIM_DT;
+        } else if inp.throttle || boost_mult > 1.15 {
             if self.racers[idx].speed < top_speed {
                 self.racers[idx].speed = (self.racers[idx].speed + accel * SIM_DT).min(top_speed);
             } else {
@@ -1726,17 +1760,46 @@ impl RaceSession {
             self.update_arena_surface(idx, inp, arena);
         } else {
             self.update_circuit_surface(idx, inp, eff_mode);
+            if !self.track_def.jumps.is_empty(){
+                let kart=&mut self.racers[idx];
+                let event=if inp.reset{
+                    kart.flight=flight::Flight::default();
+                    flight::Event::None
+                }else{
+                    kart.flight.step(&self.track_def.jumps,self.track.total_len,kart.prev_s,kart.s,kart.speed,
+                        throttle_edge,inp.throttle && (assist || (!is_player && !is_ghost)))
+                };
+                match event{
+                    flight::Event::Takeoff=>{
+                        kart.drifting=false;
+                        kart.mini_window=0.;
+                        kart.double_window=0.;
+                        if is_player {self.sfx_queue.push_back(SfxEvent::Lift);}
+                    }
+                    flight::Event::Land if is_player =>self.sfx_queue.push_back(SfxEvent::Land),
+                    flight::Event::Boost=>{
+                        kart.mini_boost_t=kart.mini_boost_t.max(0.72);
+                        kart.mini_boost_power=kart.mini_boost_power.max(0.33);
+                        kart.trigger_tech(Technique::LandingBoost);
+                        if is_player{
+                            self.sfx_queue.push_back(SfxEvent::Land);
+                            self.boost_feedback(BoostFxKind::Mini);
+                        }
+                    }
+                    _=>{}
+                }
+            }
         }
 
         // Leave room for the short contact and boost bursts while trails are active.
         if !is_ghost && self.particles.len() < 96 {
             let kart = &self.racers[idx];
-            let ppos = kart.pos;
+            let ppos = kart.pos+V3::UP*kart.flight.height;
             let back = v3(-kart.visual_yaw.sin(), 0.0, -kart.visual_yaw.cos());
             let right = back.cross(V3::UP);
             let slip = kart.slip_angle.abs();
             let interval = if is_player { 6 } else { 13 };
-            if slip > 0.12 && kart.speed > 14.0 && (self.tick as usize + idx) % interval == 0 {
+            if !kart.flight.airborne && slip > 0.12 && kart.speed > 14.0 && (self.tick as usize + idx) % interval == 0 {
                 let wheel_width = kart.vehicle_def.physics.track_width * 0.45;
                 let rear_axle = kart.vehicle_def.physics.wheelbase * if bicycle { 0.5 } else { 0.46 };
                 let wake = kart.vel * 0.19 + back * 2.4;
@@ -1811,14 +1874,14 @@ impl RaceSession {
         self.racers[idx].seg_hint = new_hint;
         self.racers[idx].pos.y = seg.pos.y + lat * seg.bank_rad.sin() * 0.3;
 
-        // Pit lane widens the left wall smoothly in City F1 GP
-        let (ps0, ps1, _) = self.track.pit_range;
-        let left_limit = if eff_mode == RaceMode::CityF1GP && seg.s >= ps0 - 36.0 && seg.s <= ps1 + 24.0 {
-            seg.half_width + 5.6
-        } else {
-            seg.half_width - 0.85
-        };
-        let right_limit = seg.half_width - 0.85;
+        // Reflect the pit aperture with the road. A reset and an overtaking
+        // kart must never project onto a lane on the other side of a bridge.
+        let (ps0, ps1, pit) = self.track.pit_range;
+        let apron = eff_mode == RaceMode::CityF1GP && seg.s >= ps0-28.0 && seg.s <= ps1+18.0;
+        let wall = seg.half_width - 0.85;
+        let extended = (pit.abs()+2.75).max(wall);
+        let left_limit=if apron && pit<0.0 {extended} else {wall};
+        let right_limit=if apron && pit>0.0 {extended} else {wall};
 
         let was_wall_sliding = std::mem::take(&mut self.racers[idx].wall_sliding);
         if lat < -left_limit || lat > right_limit {
@@ -1861,6 +1924,13 @@ impl RaceSession {
         // Detect forward finish-line crossing (s wraps from near total_len to near 0)
         let finished_lap = prev_s > track_len * 0.78 && cur_s < track_len * 0.22;
         let reversed_over_line = prev_s < track_len * 0.22 && cur_s > track_len * 0.78;
+        if self.tour.is_some() && eff_mode != RaceMode::CheckpointRush {
+            let clock = &mut self.cup_clocks[idx];
+            clock.advance(prev_s / track_len, cur_s / track_len, self.race_time_s, inp.reset);
+            if finished_lap && self.racers[idx].lap == self.total_laps {
+                clock.finished_at.get_or_insert(self.tick);
+            }
+        }
         if is_player && eff_mode == RaceMode::StreetRace {
             if reversed_over_line || inp.reset {
                 self.lap_started_s = None;
@@ -2022,9 +2092,17 @@ impl RaceSession {
                     self.banner = Some((format!("HOT GATE #{}  +{bonus:.1}s!", self.rush_gates), 1.4));
                 }
             }
-            // In Tournament Round 1, end cleanly after 6 gates or timer 0
-            if self.mode == RaceMode::Tournament && self.rush_gates >= 6 {
-                self.finish_race(true, 1, time_ms, None);
+            if self.tour.is_some() {
+                let goal = self.track.gates.last().expect("validated cup checkpoints").s;
+                for (r, clock) in self.racers.iter().zip(&mut self.cup_clocks) {
+                    if r.total_progress >= goal {
+                        clock.finished_at.get_or_insert(self.tick);
+                    }
+                }
+                if self.rush_gates as usize >= self.track.gates.len() || self.rush_timer_s <= 0. {
+                    self.rush_timer_s = self.rush_timer_s.max(0.);
+                    self.finish_race(false, self.player_place(), time_ms, None);
+                }
                 return;
             }
             if self.rush_timer_s <= 0.0 {
@@ -2059,6 +2137,9 @@ impl RaceSession {
                     })
                 {
                     self.racers[worst_i].eliminated = true;
+                    if self.tour.is_some() {
+                        self.cup_clocks[worst_i].eliminated_at = Some(alive);
+                    }
                     let nm = self.racers[worst_i].name.clone();
                     self.banner = Some((format!("KNOCKED OUT: {nm}! · 末位淘汰"), 2.2));
                     if worst_i == 0 {
@@ -2132,6 +2213,9 @@ impl RaceSession {
         let seg = self.track.sample(grid_s(p_slot));
         let mut p = player_base;
         p.pos = seg.pos + seg.right * grid_lat(p_slot);
+        p.seg_hint = (seg.s / self.track.seg_step) as usize;
+        p.flight = flight::Flight::default();
+        p.lateral=grid_lat(p_slot);
         p.reset_steering(seg.fwd.x.atan2(seg.fwd.z));
         p.speed = 0.0;
         p.lap = 0;
@@ -2165,6 +2249,24 @@ impl RaceSession {
     fn finish_race(&mut self, won: bool, place: usize, time_ms: u32, exam_passed: Option<&'static str>) {
         self.sfx_queue.push_back(SfxEvent::FinishFanfare);
         let eff_mode = self.effective_mode();
+        let cup_result = self.tour.as_ref().map(|tour| {
+            let progress = std::array::from_fn(|i| self.racers[i].total_progress);
+            let missed_pit = eff_mode == RaceMode::CityF1GP && self.player().pit_stops_done == 0;
+            let ranks = classify(&self.cup_clocks, progress, missed_pit);
+            let fastest = self
+                .cup_clocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.best_ms.map(|ms| (i, ms)))
+                .min_by_key(|&(i, ms)| (ms, ranks[i]));
+            tour.classified(ranks, fastest)
+        });
+        let (place, won) = if let Some(result) = &cup_result {
+            let place = result.results.last().unwrap().ranks[0] as usize;
+            (place, place == 1)
+        } else {
+            (place, won)
+        };
         let medal = if eff_mode == RaceMode::TimeAttack {
             if time_ms <= self.track_def.gold_ms {
                 3
@@ -2225,28 +2327,16 @@ impl RaceSession {
                 .min(180);
         let mut total_coins = mode_prize + self.racers[0].coins_collected + style_bonus;
 
-        // Tournament points update
-        let mut tour_round_done = false;
-        let mut tour_finished = false;
+        let tour_round_done = cup_result.is_some();
+        let tour_finished = cup_result.as_ref().is_some_and(|r| r.settled);
         let mut tour_points_table = Vec::new();
-        if let Some(ts) = &mut self.tour {
-            let pts = [10u32, 6, 4, 2];
-            ts.scores[0] += pts[(place - 1).min(3)];
-            ts.scores[1] += pts[if place == 1 { 1 } else { 0 }];
-            ts.scores[2] += pts[2];
-            ts.scores[3] += pts[3];
-            tour_round_done = true;
-            if ts.round >= 2 {
-                tour_finished = true;
-                if ts.scores[0] >= ts.scores[1] {
-                    total_coins += 750;
-                }
+        if let (Some(tour), Some(result)) = (&self.tour, &cup_result) {
+            if TourState::won(result) {
+                total_coins += tour.cup.champion_coins;
             }
-            let names = ["YOU", "KAI · 拓海", "MAX · 狂飙", "LEO · 锁位"];
-            for i in 0..4 {
-                tour_points_table.push((names[i].to_string(), ts.scores[i]));
+            for i in result.standings() {
+                tour_points_table.push((self.racers[i].name.clone(), result.scores[i]));
             }
-            tour_points_table.sort_by(|a, b| b.1.cmp(&a.1));
         }
 
         let (headline, headline_zh) = if let Some(_) = exam_passed {
@@ -2279,6 +2369,7 @@ impl RaceSession {
             license_promoted: None,
             ofo_refund_unlocked: false,
             new_pb: false,
+            cup_result,
             tour_round_done,
             tour_finished,
             tour_points_table,
@@ -2296,17 +2387,39 @@ impl RaceSession {
         let Some(out) = &mut self.outcome else { return };
         self.applied_to_save = true;
 
+        if let (Some(tour), Some(result)) = (&self.tour, &out.cup_result) {
+            if !tour.commit(result, save) {
+                return;
+            }
+        }
         out.ofo_refund_unlocked = save.earn_coins(out.coins_earned);
         out.just_clunked = save.record_race_mileage(self.mode, out.won);
 
         // Save track records & PB Ghost
-        let rec = save.records.entry(self.track_def.id.clone()).or_default();
+        let rec = save.records.entry(self.track_def.record_key()).or_default();
         if eff == RaceMode::TimeAttack {
             if rec.best_ms.is_none_or(|b| out.time_ms < b) {
                 rec.best_ms = Some(out.time_ms);
                 out.new_pb = true;
             }
-            rec.record_ghost(out.time_ms, self.recorder.to_bytes());
+            let kart = &self.racers[0];
+            let [engine, wheels, nitro, ecu] = kart.upgrade_levels;
+            let setup = GhostSetup {
+                track_id: self.track_def.id.clone(),
+                route_revision: self.track_def.route_revision,
+                mirrored: self.track_def.mirrored,
+                vehicle_id: kart.vehicle_id.clone(),
+                upgrades: UpgradeLevels {
+                    engine,
+                    wheels,
+                    nitro,
+                    ecu,
+                },
+                clunker: kart.clunker,
+                class: self.class,
+                assist: self.novice_assist,
+            };
+            rec.record_run(out.time_ms, self.recorder.to_bytes(), Some(setup));
             rec.best_medal = rec.best_medal.max(out.medal);
             for (saved, now) in rec.best_sectors.iter_mut().zip(self.best_sectors) {
                 if now > 0 && (*saved == 0 || now < *saved) {
@@ -2320,10 +2433,6 @@ impl RaceSession {
             }
         } else if eff == RaceMode::CityF1GP && out.place == 1 {
             rec.f1_wins += 1;
-        }
-
-        if out.tour_finished && out.tour_points_table.first().is_some_and(|(n, _)| n == "YOU") {
-            save.tour_wins += 1;
         }
 
         if let Some(eid) = out.exam_passed {
@@ -2424,6 +2533,40 @@ pub fn format_time_ms(ms: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eastern_champion_receives_the_coins_and_paint_exactly_once() {
+        let reg = Registry::load().unwrap();
+        let mut save = SaveData::fresh(&reg);
+        save.save_dir = std::env::temp_dir().join(format!("citycart_prize_{}", std::process::id()));
+        save.license = LicenseTier::L2;
+        let east = reg.cups.iter().find(|cup| cup.id == "east").unwrap();
+        for (round, reward) in [90, 420, 620 + 1200].into_iter().enumerate() {
+            let request = east.resume(&reg, &save).unwrap();
+            let id = request.station().track.clone();
+            let mut race = RaceSession::new(&reg, &save, RaceMode::Tournament, &id, None, Some(request));
+            race.racers[0].pit_stops_done = 1;
+            race.racers[0].total_progress = 1200.;
+            race.finish_race(true, 1, 25_000, None);
+            let before = save.coins;
+            race.apply_outcome_to_save(&mut save);
+            assert_eq!(save.coins, before + reward);
+            assert_eq!(save.tour_wins, u32::from(round == 2));
+            let old_dir = save.save_dir.clone();
+            save = serde_json::from_slice(&std::fs::read(old_dir.join("save.json")).unwrap()).unwrap();
+            save.save_dir = old_dir;
+            race.applied_to_save = false;
+            race.apply_outcome_to_save(&mut save);
+            assert_eq!(save.coins, before + reward);
+        }
+        assert_eq!(save.tour_wins, 1);
+        assert_eq!(save.cup_paints.len(), 1);
+        let balance = save.coins;
+        save.set_paint(east.paint.as_deref().unwrap()).unwrap();
+        assert_eq!(save.coins, balance);
+        std::fs::remove_file(save.save_dir.join("save.json")).unwrap();
+        std::fs::remove_dir(save.save_dir).unwrap();
+    }
 
     #[test]
     fn body_kits_are_player_cosmetics_only() {

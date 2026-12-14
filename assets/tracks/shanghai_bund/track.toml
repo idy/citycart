@@ -47,6 +47,8 @@ riverbanks = [
   [64.0, 95.0, 147.0, 161.0],
   [154.0, 227.0, 206.0, 274.0],
   [152.0, -131.0, 211.0, -4.0],
+  [92.0, -107.0, 143.0, -56.0],
+  [211.0, -120.0, 277.0, -72.0],
 ]
 
 [[bridges]]
@@ -61,48 +63,66 @@ end = 0.854
 
 [[landmarks]]
 block = "tower_pearl"
-pos = [32.0, 0.0, 268.0]
-yaw_deg = 15.0
-scale = 1.65
+pos = [6.0, -0.24, 235.0]
+yaw_deg = 190.0
+scale = 0.89
 
 [[landmarks]]
-block = "tower_glass_a"
-pos = [-22.0, 0.0, 255.0]
-yaw_deg = 22.0
-scale = 1.35
+block = "jin_mao"
+pos = [131.0, -0.24, -92.0]
+yaw_deg = 14.0
+scale = 1.13
 
 [[landmarks]]
-block = "tower_glass_b"
-pos = [179.0, 0.0, 252.0]
-yaw_deg = -19.0
+block = "shanghai_tower"
+pos = [211.0, -0.24, -96.0]
+yaw_deg = -11.0
+scale = 0.99
+
+[[landmarks]]
+block = "swfc"
+pos = [235.0, -0.24, -89.0]
+yaw_deg = -9.0
+scale = 0.98
+
+[[landmarks]]
+block = "customs_clock"
+pos = [-57.0, -0.24, -106.0]
+yaw_deg = 103.0
+scale = 0.98
+
+[[landmarks]]
+block = "street_low_a"
+pos = [-51.0, -0.24, -129.0]
+yaw_deg = 107.0
+scale = 1.04
+
+[[landmarks]]
+block = "street_low_b"
+pos = [-62.0, -0.24, -83.0]
+yaw_deg = 103.0
+scale = 1.07
+
+[[landmarks]]
+block = "street_low_c"
+pos = [-64.0, -0.24, -70.0]
+yaw_deg = 100.0
 scale = 1.10
 
 [[landmarks]]
-block = "tower_glass_b"
-pos = [110.0, 0.0, 112.0]
-yaw_deg = 15.0
-scale = 1.45
+block = "street_low_a"
+pos = [26.0, -0.24, 242.0]
+yaw_deg = 183.0
+scale = 1.36
 
 [[landmarks]]
-block = "tower_glass_a"
-pos = [132.0, 0.0, 146.0]
-yaw_deg = 38.0
-scale = 1.25
+block = "street_low_b"
+pos = [-21.0, -0.24, 230.0]
+yaw_deg = 163.0
+scale = 1.09
 
 [[landmarks]]
-block = "tower_glass_a"
-pos = [84.0, 0.0, 134.0]
-yaw_deg = -18.0
+block = "street_low_c"
+pos = [-34.0, -0.24, 231.0]
+yaw_deg = 158.0
 scale = 1.15
-
-[[landmarks]]
-block = "street_low_b"
-pos = [-24.0, 0.0, 52.0]
-yaw_deg = 90.0
-scale = 1.35
-
-[[landmarks]]
-block = "street_low_b"
-pos = [-24.0, 0.0, -24.0]
-yaw_deg = 90.0
-scale = 1.35

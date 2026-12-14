@@ -1,0 +1,105 @@
+id = "beijing_axis"
+name = "Beijing · Hutong Axis"
+name_zh = "北京 · 胡同中轴线"
+region = "cn"
+license = "rookie"
+kit = "kit_east_heritage"
+is_lab = false
+default_laps = 2
+f1_laps = 4
+road_width = 16.0
+sky_top = "#639CCB"
+sky_horizon = "#FFE0AE"
+fog_color = "#C1C4C6"
+gold_ms = 88500
+silver_ms = 100000
+bronze_ms = 115000
+checkpoint_bonus_s = 9.5
+initial_rush_s = 18.0
+building_density = 0.99
+
+# Closed main route [x, height, z, width multiplier, bank in degrees].
+points = [
+  [   0.000,  0.0,    0.000, 1.05,  0.0],
+  [   0.000,  0.0,  113.081, 1.00,  0.0],
+  [   0.000,  0.0,  179.901, 0.97,  0.0],
+  [   0.000,  0.0,  224.105, 0.97,  0.0],
+  [   0.000,  0.0,  266.254, 0.99, -1.0],
+  [ -15.420,  0.3,  309.430, 1.04, -2.0],
+  [ -57.568,  1.7,  324.850, 1.04, -2.0],
+  [-136.725,  7.0,  324.850, 1.01,  0.0],
+  [-213.825, 12.3,  324.850, 1.00, -1.0],
+  [-269.338, 14.0,  300.178, 1.03, -3.0],
+  [-289.898, 12.7,  240.554, 1.04, -2.0],
+  [-289.898,  7.2,  161.397, 1.00,  0.0],
+  [-289.898,  1.5,   53.456, 1.00,  0.0],
+  [-274.478,  0.4,    2.056, 1.02, -2.0],
+  [-235.414,  0.0,  -17.476, 1.02, -2.0],
+  [-178.873,  0.0,  -21.588, 0.98,  1.0],
+  [-147.005,  0.0,  -39.064, 1.00,  2.0],
+  [-130.557,  0.0,  -79.157, 1.00,  2.0],
+  [-130.557,  0.0, -167.565, 0.97,  0.0],
+  [-130.557,  0.0, -233.358, 1.00, -1.0],
+  [-112.053,  0.0, -281.674, 1.06, -2.0],
+  [ -67.848,  0.0, -292.982, 1.06, -2.0],
+  [ -22.616,  0.0, -275.506, 1.07, -2.0],
+  [   0.000,  0.0, -221.021, 1.05, -1.0],
+  [   0.000,  0.0, -148.033, 1.05,  0.0],
+  [   0.000,  0.0,  -78.129, 1.05,  0.0],
+]
+
+drs_zones = [[0.012, 0.138], [0.395, 0.505]]
+pit_lane = [0.906, 0.985, -10.7]
+checkpoints = [0.076, 0.214, 0.330, 0.456, 0.569, 0.683, 0.806, 0.934]
+boost_pads = [[0.056, 0.0], [0.233, 1.8], [0.405, -1.6], [0.579, 2.0], [0.686, -1.5], [0.883, 0.0]]
+
+# A low bow truss carries the rising approach across the east ring.
+[[bridges]]
+style = "truss"
+start = 0.251
+end = 0.306
+
+# The gate is centred on the flat palace straight, 48 m before turn-in.
+# Width between piers 22.5 m. The two traffic lanes and both gutters stay clear.
+
+[[landmarks]]
+block = "bj_gate"
+pos = [0.0, 0.0, 218.0]
+yaw_deg = 180.0
+scale = 1.00
+
+[[landmarks]]
+block = "bj_drum"
+pos = [-335.0, 0.0, 324.0]
+yaw_deg = 90.0
+scale = 1.10
+
+[[landmarks]]
+block = "bj_cctv"
+pos = [-17.0, 0.0, 392.0]
+yaw_deg = 162.0
+scale = 0.59
+
+[[landmarks]]
+block = "tower_glass_a"
+pos = [-99.0, 0.0, 382.0]
+yaw_deg = 145.0
+scale = 0.96
+
+[[landmarks]]
+block = "tower_glass_b"
+pos = [27.0, 0.0, 386.0]
+yaw_deg = 184.0
+scale = 0.97
+
+[[landmarks]]
+block = "bj_drum"
+pos = [-130.0, 0.0, -340.0]
+yaw_deg = 4.0
+scale = 0.90
+
+[[landmarks]]
+block = "bj_bell"
+pos = [-286.0, 0.0, -60.0]
+yaw_deg = 4.0
+scale = 1.00

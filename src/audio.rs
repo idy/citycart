@@ -138,6 +138,9 @@ pub struct AudioBank {
     double_b: Sound,
     nitro: Sound,
     drift_bite: Sound,
+    landing: Sound,
+    lift: Sound,
+    bell: Sound,
     drift_cut: Sound,
     coin: Sound,
     gate: Sound,
@@ -224,6 +227,9 @@ impl AudioBank {
                 double_b: Sound::default(),
                 nitro: Sound::default(),
                 drift_bite: Sound::default(),
+                landing: Sound::default(),
+                lift: Sound::default(),
+                bell: Sound::default(),
                 drift_cut: Sound::default(),
                 coin: Sound::default(),
                 gate: Sound::default(),
@@ -296,6 +302,16 @@ impl AudioBank {
             double_b: load_sound(RaceCue::Double.pcm()),
             nitro: load_sound(RaceCue::Nitro.pcm()),
             drift_bite: load_sound(RaceCue::Bite.pcm()),
+            landing:synth_sound(0.22,|t,u|{
+                let thud=(TAU*(149.-59.*u)*t).sin();
+                let rim=(TAU*473.*t).sin()*(TAU*1681.*t).sin();
+                0.61*thud*(1.-u).powi(3)+0.24*rim*(-42.*t).exp()
+            }),
+            lift:synth_sound(0.28,|t,u| (TAU*(183.+u*380.)*t).sin()*(TAU*792.*t).cos()*0.26*(1.-u)),
+            bell:synth_sound(0.75,|t,_|{
+                let ring=|t:f32|((TAU*1506.*t).sin()*0.29+(TAU*2271.*t).sin()*0.16+(TAU*3030.*t).sin()*0.09)*(-8.*t).exp();
+                ring(t)+if t>0.126{ring(t-0.126)*0.83}else{0.}
+            }),
             drift_cut: load_sound(RaceCue::Cut.pcm()),
             coin: synth_sound(0.16, |t, u| {
                 let f = if u < 0.35 { 988.0 } else { 1318.5 };
@@ -402,6 +418,9 @@ impl AudioBank {
             SfxEvent::MiniBoost => (self.mini, 0.08),
             SfxEvent::DoubleBoost => (self.double_b, 0.12),
             SfxEvent::NitroFire => (self.nitro, 0.16),
+            SfxEvent::Bell => (self.bell,0.12),
+            SfxEvent::Lift => (self.lift,0.06),
+            SfxEvent::Land => (self.landing,0.12),
             SfxEvent::DriftBite => (self.drift_bite, 0.0),
             SfxEvent::DriftCut => (self.drift_cut, 0.07),
             SfxEvent::CoinPickup => (self.coin, 0.0),
@@ -521,6 +540,9 @@ impl Drop for AudioBank {
                 self.double_b,
                 self.nitro,
                 self.drift_bite,
+                self.lift,
+                self.bell,
+                self.landing,
                 self.drift_cut,
                 self.coin,
                 self.gate,

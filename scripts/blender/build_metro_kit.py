@@ -384,7 +384,7 @@ def write_png_rgba(path, arr_u8):
         f.write(chunk(b"IEND", b""))
 
 
-def make_road(path):
+def make_road(path, theme="metro"):
     """One seamless 18 m repeat. Cross sections use 512 normalized texture units."""
     size = 1024
     rng = np.random.default_rng(77)
@@ -433,7 +433,18 @@ def make_road(path):
         seam = y - start_y - dx * slope + grain_wash * 4 + stone * 0.95
         falloff = np.clip(1 - np.abs(dx / 66), 0, 1) * np.clip(1 - np.abs(seam / 52), 0, 1)
         asphalt += falloff * (3 * np.sign(seam) - 24 * np.exp(-(seam / 1.1) ** 2))
-    rgb = np.array([64, 70, 79], np.float32) + asphalt[..., None]
+    # Fine aggregate blends into broader pressure bands at 448x336.
+    # The two expansion joints along the lane follow the sealed wheel paths.
+    for line in (68, 444):
+        cut = np.abs(x - line - 1.2 * drift - .33 * stone)
+        asphalt -= 13 * np.maximum(0, 1 - cut/1.6)
+        asphalt += 4 * np.maximum(0, 1 - np.abs(cut - 2)/1.1)
+    surface = {"metro":[63,70,79], "courtyard":[73,76,77], "viaduct":[54,62,80]}[theme]
+    if theme == "viaduct":
+        # Grooved friction coat at the outer shoulders of the sloping deck.
+        channels = np.exp(-((edge - 89) / 26)**2)
+        asphalt += channels * np.interp((y*96/512)%1,[0,.18,.42,.91,1],[-13,8,1,1,-13])
+    rgb = np.array(surface, np.float32) + asphalt[..., None]
     # Paint is abraded irregularly along the edges and picked out by grit.
     worn = 0.94 - 0.20 * grain_wash + 0.15 * grains + 0.21 * stone
     wobble = stone * 0.40 + grains * 0.18
@@ -443,6 +454,19 @@ def make_road(path):
         paint = np.clip(0.4 - distance + wobble, 0, 1) * np.clip(worn - skid * 0.015, 0.21, 1)
         rgb += paint[..., None] * (np.array(pigment) - rgb)
 
+    # Resin studs set in a tar recess. The bright chamfer, twin glass
+    # lenses and short cast shadow are baked at the same scale as the paint.
+    for cx in (55, 457, 256):
+        dx=x-cx
+        dy=(y+(45 if cx==256 else 11))%(256 if cx==256 else 128)-6
+        area=np.maximum(np.abs(dx),np.abs(dy))
+        shade=np.maximum(np.abs(dx-1),np.abs(dy-1.5))
+        rgb[shade<4.8]*=.52
+        rgb[area<4.4]=[30,33,39]
+        rgb[area<3.55]=[147,146,132]
+        rgb[(area<3.5)&(dy<-2)]=[237,230,189]
+        lens=(np.abs(np.abs(dx)-1.6)<1.25)&(np.abs(dy)<1.6)
+        rgb[lens]=[255,187,45] if cx!=256 else [240,251,248]
     # Keep this cross-section aligned with the raised rumble strip in render3d.
     # Each three-metre painted span comprises four ridged concrete ribs.
     band = 40 * size // 512
@@ -477,9 +501,25 @@ def make_road(path):
     # Leave a dark guard band so the chalk swatch does not bleed into the
     # track at grazing angles when the GPU samples the smaller mip levels.
     road[:, -80:-76] = road[:, -81:-80]
-    write_png_rgba(path, road)
-    make_paving(os.path.join(os.path.dirname(path), "paving.png"), road)
-    make_plaza(os.path.join(os.path.dirname(path), "plaza.png"))
+    # Expansion joints use a rotated tile in the spare road atlas gutter.
+    # Each repetition is a 92 cm galvanized plate with alternating teeth.
+    plate=road[800:928, 948:1016, :3]
+    z,q=np.mgrid[:128,:68]
+    p=np.abs(q-33.5)
+    steel=np.interp(p,[0,5,7,9,13,15,23,24,26,28,33],
+                    [20,24,72,172,114,88,137,174,71,35,43])
+    teeth=(p<10)&(((z//8)%2==0)==(q<34))
+    steel[teeth]=154
+    steel[(p>7)&(p<25)&(z%32<2)]*=.68
+    rivets=(p-19)**2+((z%32)-15)**2
+    steel[rivets<22]=39
+    steel[rivets<10]=193
+    steel[(rivets<6)&(z%32<15)]=238
+    plate[:]=np.clip(steel[...,None]+[0,6,10]+grit[800:928,948:1016,None]*.46,0,255)
+    write_png_rgba(path,road)
+    make_paving(os.path.join(os.path.dirname(path),"paving.png"), road, theme)
+    if theme=="metro":
+        make_plaza(os.path.join(os.path.dirname(path),"plaza.png"))
 
 
 def make_plaza(path):
@@ -526,7 +566,7 @@ def make_pad(tile, grit, wear):
     tile[..., :3] = np.clip(surface + (grit * 0.45 - 35 * wear)[..., None], 0, 255).astype(np.uint8)
 
 
-def make_paving(path, road):
+def make_paving(path, road, theme="metro"):
     """Cross-section atlas from the lane outwards. See render3d/paving.rs."""
     height, width = 1024, 512
     rng = np.random.default_rng(238)
@@ -569,6 +609,21 @@ def make_paving(path, road):
         tint = np.array([171, 160, 142]) - row * np.array([6, 5, 3])
         color[local] = (tint + tile[..., None]) * (course * groove)[..., None]
 
+    if theme=="courtyard":
+        # Stretcher-bond fired grey brick with blue limestone coping.
+        i,j=x[:,164:384]-164,y[:,164:384]
+        row=i//22
+        along=(j+16*(row%2))%1024
+        slab=rng.uniform(-10,10,(10,32))[row,along//32]
+        bricks=np.interp(along%32,[0,1,2,28,30,31],[.42,1.12,1,1,.88,.55])
+        side=np.interp(i%22,[0,1,2,18,20,21],[.48,1.13,1,1,.83,.48])
+        color[:,164:384]=([140,151,152]+slab[...,None])*(bricks*side)[...,None]
+        color[:,98:164]*=[.78,.89,.95]
+    if theme=="viaduct":
+        color[:,164:384]*=[.72,.85,1.04]
+        spans=(x>=254)&(x<384)
+        color[spans & (y%128<8)]=[46,62,77]
+        color[spans & (y%128==6)]=[153,167,169]
     # Broken amber guide blocks along the pavement, scuffed at slab joints.
     guide = (x >= 209) & (x < 235)
     ribs = np.interp((x % 6), [0, 1, 2, 3, 5], [0.71, 1.00, 1.12, 0.97, 0.8])
@@ -597,6 +652,17 @@ def make_paving(path, road):
     emboss = ((x[hatch] + y[hatch]) % 7 < 2) & (radius[hatch] < 18)
     color[hatch] = (surface + emboss * 20)[:, None] + [0, 5, 8]
 
+    # Alternating amber reflectors in steel frames along the bevel,
+    # embedded gutter channels and an iron lattice around the hatch.
+    y0=(y+37)%256-13
+    plate=np.maximum(np.abs(x-146)/10,np.abs(y0)/10)
+    color[plate<1.2]=[59,64,69]
+    color[plate<1.0]=[210,199,154]
+    color[plate<.81]=[62,68,73]
+    color[plate<.63]=[252,158,33]
+    color[(plate<.55)&(y0<0)]=[255,232,127]
+    color[(x>=66)&(x<=97)&((y%128)==18)]*=.62
+    color[(radius<18)&((x-y)%9==0)]=[42,48,52]
     # Service apron uses the last quarter of the atlas. Weathered ivory lane
     # edges and expansion joints distinguish the pit from the through lane.
     lane = np.s_[:, 384:]

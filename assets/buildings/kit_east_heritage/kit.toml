@@ -1,0 +1,144 @@
+id = "kit_east_heritage"
+name = "Palace Axis & Hillside Lanterns"
+name_zh = "东方古建与山城灯海"
+palette = "palette.png"
+
+[[blocks]]
+id = "bj_courtyard"
+role = "roadside"
+glb = "bj_courtyard.glb"
+weight = 1
+footprint = [16.0, 7.0]
+
+[[blocks]]
+id = "bj_market"
+role = "roadside"
+glb = "bj_market.glb"
+weight = 1
+footprint = [15.0, 7.0]
+
+[[blocks]]
+id = "bj_palace_wall"
+role = "roadside"
+glb = "bj_palace_wall.glb"
+weight = 1
+footprint = [18.0, 5.0]
+
+[[blocks]]
+id = "cq_terraces"
+role = "roadside"
+glb = "cq_terraces.glb"
+weight = 1
+footprint = [16.0, 8.0]
+
+[[blocks]]
+id = "cq_teahouse"
+role = "roadside"
+glb = "cq_teahouse.glb"
+weight = 1
+footprint = [15.0, 7.0]
+
+[[blocks]]
+id = "cq_balcony"
+role = "roadside"
+glb = "cq_balcony.glb"
+weight = 1
+footprint = [16.0, 8.0]
+
+[[blocks]]
+id = "tower_glass_a"
+role = "skyline"
+glb = "tower_glass_a.glb"
+weight = 1
+footprint = [14.0, 14.0]
+
+[[blocks]]
+id = "tower_glass_b"
+role = "skyline"
+glb = "tower_glass_b.glb"
+weight = 1
+footprint = [15.0, 15.0]
+
+[[blocks]]
+id = "bj_gate"
+role = "landmark"
+glb = "bj_gate.glb"
+weight = 1
+footprint = [50.0, 11.0]
+
+[[blocks]]
+id = "bj_drum"
+role = "landmark"
+glb = "bj_drum.glb"
+weight = 1
+footprint = [29.0, 20.0]
+
+[[blocks]]
+id = "bj_bell"
+role = "landmark"
+glb = "bj_bell.glb"
+weight = 1
+footprint = [33.0, 26.0]
+
+[[blocks]]
+id = "bj_cctv"
+role = "landmark"
+glb = "bj_cctv.glb"
+weight = 1
+footprint = [44.0, 25.0]
+
+[[blocks]]
+id = "cq_interchange"
+role = "landmark"
+glb = "cq_interchange.glb"
+weight = 1
+footprint = [58.0, 57.0]
+
+[[blocks]]
+id = "cq_metro"
+role = "landmark"
+glb = "cq_metro.glb"
+weight = 1
+footprint = [54.0, 25.0]
+
+[[blocks]]
+id = "cq_hongya"
+role = "landmark"
+glb = "cq_hongya.glb"
+weight = 1
+footprint = [72.0, 32.0]
+
+[[blocks]]
+id = "viaduct_pillar"
+role = "structure"
+glb = "viaduct_pillar.glb"
+weight = 1
+footprint = [6.4, 2.2]
+
+[[blocks]]
+id = "barrier_neon"
+role = "barrier"
+glb = "barrier_neon.glb"
+weight = 1
+footprint = [4.0, 0.5]
+
+[[blocks]]
+id = "checkpoint_arch"
+role = "checkpoint"
+glb = "checkpoint_arch.glb"
+weight = 1
+footprint = [18.0, 1.6]
+
+[[blocks]]
+id = "streetlamp_tree"
+role = "prop"
+glb = "streetlamp_tree.glb"
+weight = 1
+footprint = [3.6, 2.0]
+
+[[blocks]]
+id = "coin"
+role = "pickup"
+glb = "coin.glb"
+weight = 1
+footprint = [0.9, 0.9]

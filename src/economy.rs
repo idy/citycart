@@ -2,7 +2,8 @@
 //! scrap-for-coins economy (with last-car anti-deadlock), 5-tier License
 //! progression, and atomic `save.json` persistence.
 
-use crate::registry::{Registry, VehicleDef, DEFAULT_BODY_KIT};
+use crate::registry::cosmetics::Series;
+use crate::registry::{Registry, TrackDef, VehicleDef, DEFAULT_BODY_KIT};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -50,6 +51,12 @@ impl LicenseTier {
         LicenseTier::L1,
         LicenseTier::Pro,
     ];
+
+    pub fn parse(code: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|tier| tier.code().eq_ignore_ascii_case(code))
+    }
 
     pub fn code(self) -> &'static str {
         match self {
@@ -262,6 +269,42 @@ fn default_body_kit() -> String {
     DEFAULT_BODY_KIT.into()
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cosmetics {
+    pub number: Option<u8>,
+    pub rim: bool,
+    pub vinyl: Option<Series>,
+    pub helmet: Option<Series>,
+}
+
+impl Cosmetics {
+    pub fn fitted(mut self, vehicle: &VehicleDef) -> Self {
+        if vehicle.body_kits.is_empty() {
+            self.number = None;
+            self.vinyl = None;
+        }
+        self.number = self.number.filter(|n| *n < 100);
+        self.rim &= !vehicle.bicycle();
+        if !vehicle.has_rider() {
+            self.helmet = None;
+        }
+        self
+    }
+
+    fn authorized(mut self, wins: &BTreeSet<String>) -> Self {
+        self.vinyl = self.vinyl.filter(|s| wins.contains(s.cup()));
+        self.helmet = self.helmet.filter(|s| wins.contains(s.cup()));
+        self
+    }
+}
+
+// An unknown future selection must not reset an otherwise valid garage.
+fn read_cosmetics<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Cosmetics, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KartInstance {
     pub uid: u32,
@@ -275,6 +318,8 @@ pub struct KartInstance {
     /// Cosmetic only. The stable ID survives reordering the vehicle manifest.
     #[serde(default = "default_body_kit")]
     pub body_kit: String,
+    #[serde(default, deserialize_with = "read_cosmetics")]
+    pub cosmetics: Cosmetics,
     pub paint: String,
     pub flame: String,
     pub owned_paints: Vec<String>,
@@ -305,6 +350,7 @@ impl KartInstance {
             invested_coins: 0,
             trophies: 0,
             body_kit: default_body_kit(),
+            cosmetics: Cosmetics::default(),
             paint: def.default_paint.clone(),
             flame: def.default_flame.clone(),
             owned_paints: vec![def.default_paint.clone()],
@@ -372,9 +418,35 @@ pub struct TrackRecord {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct TimeAttackGhost {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<GhostSetup>,
     physics_revision: u32,
     pub time_ms: u32,
     pub inputs: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct GhostSetup {
+    pub track_id: String,
+    pub route_revision: u32,
+    pub mirrored: bool,
+    pub vehicle_id: String,
+    pub upgrades: UpgradeLevels,
+    pub clunker: bool,
+    pub class: SpeedClass,
+    pub assist: bool,
+}
+
+impl TimeAttackGhost {
+    pub(crate) fn compatible(&self, track: &TrackDef) -> bool {
+        match &self.setup {
+            Some(s) => {
+                s.track_id == track.id && s.route_revision == track.route_revision && s.mirrored == track.mirrored
+            }
+            // Shanghai is the only circuit that shipped without recorded route metadata.
+            None => track.id == "shanghai_bund" && !track.mirrored && track.route_revision == 1,
+        }
+    }
 }
 
 impl TrackRecord {
@@ -388,8 +460,13 @@ impl TrackRecord {
     }
 
     pub(crate) fn record_ghost(&mut self, time_ms: u32, inputs: Vec<u8>) {
+        self.record_run(time_ms, inputs, None);
+    }
+
+    pub(crate) fn record_run(&mut self, time_ms: u32, inputs: Vec<u8>, setup: Option<GhostSetup>) {
         if !inputs.is_empty() && self.current_ghost().is_none_or(|ghost| time_ms < ghost.time_ms) {
             self.time_attack_ghost = Some(TimeAttackGhost {
+                setup,
                 physics_revision: Self::GHOST_PHYSICS_REVISION,
                 time_ms,
                 inputs,
@@ -416,6 +493,16 @@ pub struct SaveData {
     pub records: BTreeMap<String, TrackRecord>,
     pub novice_boost_assist: bool,
     pub tour_wins: u32,
+    #[serde(default)]
+    pub cups: BTreeMap<String, crate::cups::CupProgress>,
+    #[serde(default)]
+    pub cup_paints: BTreeSet<String>,
+    #[serde(default)]
+    pub won_cups: BTreeSet<String>,
+    #[serde(default)]
+    pub mirrored: bool,
+    #[serde(default)]
+    pub mirror_unlocked: bool,
     /// Background music on/off (pause menu).
     #[serde(default = "enabled_by_default")]
     pub music_on: bool,
@@ -462,6 +549,11 @@ impl SaveData {
             records: BTreeMap::new(),
             novice_boost_assist: true,
             tour_wins: 0,
+            cups: BTreeMap::new(),
+            cup_paints: BTreeSet::new(),
+            won_cups: BTreeSet::new(),
+            mirrored: false,
+            mirror_unlocked: false,
             music_on: true,
             music_low: false,
             rumble_on: true,
@@ -510,8 +602,14 @@ impl SaveData {
             self.garage.push(KartInstance::new(uid, reg.vehicle("kart_base")));
             self.next_uid = uid + 1;
         }
+        for (id, cup) in &self.cups {
+            if crate::cups::TourState::won(cup) {
+                self.won_cups.insert(id.clone());
+            }
+        }
         for kart in &mut self.garage {
             let def = reg.vehicle(&kart.vehicle_id);
+            kart.cosmetics = kart.cosmetics.fitted(def).authorized(&self.won_cups);
             if kart.body_kit != DEFAULT_BODY_KIT && def.kit_index(&kart.body_kit) == 0 {
                 kart.body_kit = default_body_kit();
             }
@@ -644,6 +742,16 @@ impl SaveData {
         Ok(cur + 1)
     }
 
+    pub fn equip_cosmetics(&mut self, reg: &Registry, style: Cosmetics) -> bool {
+        let vehicle = reg.vehicle(&self.active_kart().vehicle_id);
+        if style != style.fitted(vehicle).authorized(&self.won_cups) {
+            return false;
+        }
+        self.active_kart_mut().cosmetics = style;
+        self.persist();
+        true
+    }
+
     pub fn equip_body_kit(&mut self, reg: &Registry, index: usize) {
         let kart = self.active_kart_mut();
         if let Some(kit) = reg.vehicle(&kart.vehicle_id).body_kits.get(index) {
@@ -653,7 +761,7 @@ impl SaveData {
     }
 
     pub fn set_paint(&mut self, hex: &str) -> Result<(), &'static str> {
-        let owned = self.active_kart().owned_paints.iter().any(|p| p == hex);
+        let owned = self.cup_paints.contains(hex) || self.active_kart().owned_paints.iter().any(|p| p == hex);
         if !owned {
             if self.coins < PAINT_COST {
                 return Err("not_enough_coins");
@@ -742,6 +850,51 @@ impl SaveData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_prizes_survive_a_new_attempt_and_keep_each_vehicle_independent() {
+        use crate::sim::RaceSession;
+        let reg = Registry::load().unwrap();
+        let mut save = SaveData::fresh(&reg);
+        save.save_dir = std::env::temp_dir().join(format!("citycart_gear_{}", std::process::id()));
+        save.license = LicenseTier::Pro;
+        let budget = save.coins;
+        let mut old = serde_json::to_value(&save).unwrap();
+        old.as_object_mut().unwrap().remove("won_cups");
+        old["garage"][0].as_object_mut().unwrap().remove("cosmetics");
+        old["garage"][1]["cosmetics"] = serde_json::json!({"helmet":"retired"});
+        let legacy: SaveData = serde_json::from_value(old).unwrap();
+        assert!(legacy.garage.iter().all(|k| k.cosmetics == Cosmetics::default()));
+        let east = reg.cups.iter().find(|c| c.id == "east").unwrap();
+        let look = Cosmetics {
+            number: Some(8),
+            rim: true,
+            vinyl: Some(Series::East),
+            helmet: Some(Series::East),
+        };
+        assert!(!save.equip_cosmetics(&reg, look));
+        for _ in 0..east.rounds.len() {
+            let race = east.resume(&reg, &save).unwrap();
+            let result = race.classified([1, 3, 2, 4], None);
+            assert!(race.commit(&result, &mut save));
+        }
+        assert!(save.equip_cosmetics(&reg, look));
+        let retry = east.resume(&reg, &save).unwrap();
+        assert!(retry.commit(&retry.classified([4, 1, 2, 3], None), &mut save));
+        assert!(save.equip_cosmetics(&reg, look));
+        assert_eq!(save.coins, budget);
+        save.equip_body_kit(&reg, 2);
+        let bytes = std::fs::read(save.save_dir.join("save.json")).unwrap();
+        let mut restored: SaveData = serde_json::from_slice(&bytes).unwrap();
+        restored.restore_garage(&reg);
+        assert_eq!(restored.active_kart().cosmetics, look);
+        assert_eq!(restored.garage[1].cosmetics, Cosmetics::default());
+        let race = RaceSession::new(&reg, &restored, RaceMode::StreetRace, "shanghai_bund", None, None);
+        assert_eq!(race.racers[0].cosmetics, look);
+        assert!(race.racers.iter().skip(1).all(|r| r.cosmetics == Cosmetics::default()));
+        std::fs::remove_file(save.save_dir.join("save.json")).unwrap();
+        std::fs::remove_dir(save.save_dir).unwrap();
+    }
 
     #[test]
     fn kits_round_trip_per_kart_without_spending_or_replacing_progress() {

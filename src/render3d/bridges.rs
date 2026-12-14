@@ -100,6 +100,34 @@ pub(super) fn quay(mesh: &mut CpuMesh, a: TrackSeg, b: TrackSeg, post: bool) {
     }
 }
 
+/// Low concrete crash rail and a metal cap along exposed high decks.
+/// No vertical wall to the ground: the road below can cross freely.
+pub(super) fn parapet(mesh:&mut CpuMesh,a:TrackSeg,b:TrackSeg,side:f32,index:usize,night:bool){
+    let edge=|p:TrackSeg| p.pos+p.right*(side*(p.half_width+1.28))+p.up*0.21;
+    let (p,q)=(edge(a),edge(b));
+    let face=-a.right*side;
+    let slab=if night{[53,77,102,255]}else{[143,147,140,255]};
+    let strip=if night{[255,186,85,255]}else{[48,112,128,255]};
+    let quad=|m:&mut CpuMesh,c:[V3;4],n:V3,col:Paint|{
+        if (c[1]-c[0]).cross(c[2]-c[0]).dot(n)>0. {
+            push_quad(m,c[0],c[1],c[2],c[3],n,col);
+        }else{
+            push_quad(m,c[3],c[2],c[1],c[0],n,col);
+        }
+    };
+    let (u,v)=(a.up,b.up);
+    quad(mesh,[p,q,q+v*0.44,p+u*0.44],face,slab);
+    quad(mesh,[p+u*0.44,q+v*0.44,q+v*0.5+face*0.065,p+u*0.5+face*0.065],face,strip);
+    quad(mesh,[p+u*0.5+face*0.065,q+v*0.5+face*0.065,q+v*0.5-face*0.23,p+u*0.5-face*0.23],u,CREAM);
+    quad(mesh,[p+u*0.87,q+v*0.87,q+v*0.96,p+u*0.96],face,CREAM);
+    quad(mesh,[p+u*0.96,q+v*0.96,q+v*0.96-face*0.13,p+u*0.96-face*0.13],u,STEEL);
+    if index%2==0{
+        beam(mesh,p+u*0.42,p+u*0.98,0.075,STEEL);
+        let f=p+u*0.68+face*0.082;
+        quad(mesh,[f-a.fwd*0.105,f+a.fwd*0.105,f+a.fwd*0.105+u*0.18,f-a.fwd*0.105+u*0.18],face,[255,179,50,255]);
+    }
+}
+
 fn cable_span(mesh: &mut CpuMesh, track: &TrackGeom, start: f32, length: f32) {
     for pier in [0.28, 0.72] {
         let s = start + pier * length;
@@ -114,6 +142,9 @@ fn cable_span(mesh: &mut CpuMesh, track: &TrackGeom, start: f32, length: f32) {
             beam(mesh, heel, tip, 0.72, RED);
             beam(mesh, heel - seg.fwd * 0.84, tip - seg.fwd * 0.84, 0.15, RED_LIGHT);
             beam(mesh, foot, foot + V3::UP * 2.4, 0.95, STEEL);
+            for (z,rise,radius,paint) in [(0.0,0.42,1.24,STEEL),(0.42,0.22,1.15,CREAM),(2.18,0.22,1.01,RED_LIGHT)]{
+                beam(mesh,foot+V3::UP*z,foot+V3::UP*(z+rise),radius,paint);
+            }
             beam(mesh, top, tip, 0.86, CREAM);
             // The stays fan to the outside of the carriageway on each bank.
             for direction in [-1.0, 1.0] {
@@ -122,6 +153,9 @@ fn cable_span(mesh: &mut CpuMesh, track: &TrackGeom, start: f32, length: f32) {
                     let anchor = edge(track, anchor_s, side) + V3::UP * 0.86;
                     let attach = heel.lerp(tip, 0.64 + i as f32 * 0.065);
                     beam(mesh, anchor, attach, 0.095, CREAM);
+                    let cable=(attach-anchor).norm();
+                    beam(mesh,anchor-cable*0.2,anchor+cable*0.7,0.19,STEEL);
+                    beam(mesh,anchor+cable*0.7,anchor+cable*0.95,0.15,RED_LIGHT);
                 }
             }
         }
@@ -174,6 +208,8 @@ pub(super) fn structure(track: &TrackGeom, span: &BridgeSpan) -> CpuMesh {
     match span.style {
         BridgeStyle::Cable => cable_span(&mut mesh, track, start, length),
         BridgeStyle::Truss => truss_span(&mut mesh, track, start, length),
+        // Suspension towers and anchor cables are city-specific authored GLBs.
+        BridgeStyle::Suspension => {},
     }
     let bays = (length / 9.0).ceil().clamp(1.0, 128.0) as usize;
     for side in [-1.0, 1.0] {
@@ -183,6 +219,16 @@ pub(super) fn structure(track: &TrackGeom, span: &BridgeSpan) -> CpuMesh {
             let b = foot(i + 1);
             beam(&mut mesh, a, a + V3::UP * 1.30, 0.105, STEEL);
             beam(&mut mesh, a + V3::UP * 1.30, b + V3::UP * 1.30, 0.10, CREAM);
+            let face=track.sample(start+length*i as f32/bays as f32).right * -side;
+            let u=V3::UP;
+            let (l,r)=if side>0.0{(a,b)}else{(b,a)};
+            push_quad(&mut mesh,l+u*0.23,r+u*0.23,r+u*0.63,l+u*0.63,face,STEEL);
+            push_quad(&mut mesh,l+u*0.63,r+u*0.63,r+u*0.72,l+u*0.72,face,CREAM);
+            if i==0 || i==bays-1 {
+                let point=if i==0{a}else{b};
+                beam(&mut mesh,point,point+u*1.45,0.21,RED_LIGHT);
+                beam(&mut mesh,point+u*1.14,point+u*1.31,0.22,CREAM);
+            }
         }
     }
     mesh

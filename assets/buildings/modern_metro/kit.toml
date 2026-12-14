@@ -43,7 +43,35 @@ id = "tower_pearl"
 role = "landmark"
 glb = "tower_pearl.glb"
 weight = 1
-footprint = [10.0, 10.0]
+footprint = [23.0, 23.0]
+
+[[blocks]]
+id = "customs_clock"
+role = "landmark"
+glb = "customs_clock.glb"
+weight = 1
+footprint = [32.0, 20.0]
+
+[[blocks]]
+id = "shanghai_tower"
+role = "landmark"
+glb = "shanghai_tower.glb"
+weight = 1
+footprint = [19.0, 19.0]
+
+[[blocks]]
+id = "swfc"
+role = "landmark"
+glb = "swfc.glb"
+weight = 1
+footprint = [17.0, 14.0]
+
+[[blocks]]
+id = "jin_mao"
+role = "landmark"
+glb = "jin_mao.glb"
+weight = 1
+footprint = [15.0, 17.0]
 
 [[blocks]]
 id = "viaduct_pillar"
@@ -79,3 +107,171 @@ role = "pickup"
 glb = "coin.glb"
 weight = 1
 footprint = [0.9, 0.9]
+
+[[blocks]]
+id = "ny_stage"
+role = "roadside"
+glb = "ny_stage.glb"
+weight = 1
+footprint = [15.8, 9.0]
+
+[[blocks]]
+id = "ny_loft"
+role = "roadside"
+glb = "ny_loft.glb"
+weight = 1
+footprint = [15.8, 9.0]
+
+[[blocks]]
+id = "lv_hotel"
+role = "roadside"
+glb = "lv_hotel.glb"
+weight = 1
+footprint = [16.0, 10.0]
+
+[[blocks]]
+id = "lv_spire"
+role = "roadside"
+glb = "lv_spire.glb"
+weight = 1
+footprint = [16.0, 10.0]
+
+[[blocks]]
+id = "sf_bay_house"
+role = "roadside"
+glb = "sf_bay_house.glb"
+weight = 1
+footprint = [15.0, 10.0]
+
+[[blocks]]
+id = "sf_painter"
+role = "roadside"
+glb = "sf_painter.glb"
+weight = 1
+footprint = [15.0, 10.0]
+
+[[blocks]]
+id = "sf_bakery"
+role = "roadside"
+glb = "sf_bakery.glb"
+weight = 1
+footprint = [15.0, 10.0]
+
+[[blocks]]
+id = "ny_taxi"
+role = "prop"
+glb = "ny_taxi.glb"
+weight = 1
+footprint = [4.0, 1.8]
+
+[[blocks]]
+id = "lv_palm"
+role = "prop"
+glb = "lv_palm.glb"
+weight = 1
+footprint = [4.0, 2.5]
+
+[[blocks]]
+id = "sf_flowers"
+role = "prop"
+glb = "sf_flowers.glb"
+weight = 1
+footprint = [4.0, 1.2]
+
+[[blocks]]
+id = "ny_bridge"
+role = "landmark"
+glb = "ny_bridge.glb"
+weight = 1
+footprint = [32.0, 322.0]
+
+[[blocks]]
+id = "ny_square"
+role = "landmark"
+glb = "ny_square.glb"
+weight = 1
+footprint = [43.0, 18.0]
+
+[[blocks]]
+id = "ny_deco"
+role = "landmark"
+glb = "ny_deco.glb"
+weight = 1
+footprint = [32.0, 32.0]
+
+[[blocks]]
+id = "ny_park"
+role = "landmark"
+glb = "ny_park.glb"
+weight = 1
+footprint = [58.0, 12.0]
+
+[[blocks]]
+id = "lv_arch"
+role = "landmark"
+glb = "lv_arch.glb"
+weight = 1
+footprint = [31.0, 5.0]
+
+[[blocks]]
+id = "lv_orb"
+role = "landmark"
+glb = "lv_orb.glb"
+weight = 1
+footprint = [56.0, 56.0]
+
+[[blocks]]
+id = "lv_palace"
+role = "landmark"
+glb = "lv_palace.glb"
+weight = 1
+footprint = [55.0, 23.0]
+
+[[blocks]]
+id = "lv_fountain"
+role = "landmark"
+glb = "lv_fountain.glb"
+weight = 1
+footprint = [53.0, 64.0]
+
+[[blocks]]
+id = "sf_bridge"
+role = "landmark"
+glb = "sf_bridge.glb"
+weight = 1
+footprint = [32.0, 322.0]
+
+[[blocks]]
+id = "sf_lombard"
+role = "landmark"
+glb = "sf_lombard.glb"
+weight = 1
+footprint = [62.0, 26.0]
+
+[[blocks]]
+id = "sf_tram"
+role = "landmark"
+glb = "sf_tram.glb"
+weight = 1
+footprint = [41.0, 14.0]
+
+[[blocks]]
+id = "sf_tower"
+role = "landmark"
+glb = "sf_tower.glb"
+weight = 1
+footprint = [35.0, 26.0]
+
+[[blocks]]
+id = "ny_market"
+role = "roadside"
+glb = "ny_market.glb"
+weight = 1
+footprint = [15.5, 10.0]
+
+[[blocks]]
+id = "lv_lounge"
+role = "roadside"
+glb = "lv_lounge.glb"
+weight = 1
+footprint = [15.0, 10.0]
