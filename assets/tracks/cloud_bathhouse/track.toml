@@ -1,0 +1,134 @@
+id = "cloud_bathhouse"
+name = "Cloud Springs · Tide Line"
+name_zh = "云海汤屋 · 海上铁轨"
+region = "fx"
+license = "pro"
+kit = "kit_cloud_bathhouse"
+is_lab = false
+default_laps = 2
+f1_laps = 4
+road_width = 16.0
+sky_top = "#59AECF"
+sky_horizon = "#FFC287"
+fog_color = "#DCBBC2"
+gold_ms = 105000
+silver_ms = 122000
+bronze_ms = 141000
+checkpoint_bonus_s = 10.5
+initial_rush_s = 19.0
+building_density = 0.75
+
+# Two low water runs and a red timber skybridge. In the lamplit high
+# section the road crosses the top of the bridge at 44 m above the tide.
+
+# Main route [x, height, z, width multiplier, bank in degrees].
+points = [
+  [   0.000,  0.0,    0.000, 1.08,  0.0],
+  [   0.000,  0.0,   70.769, 1.08,  0.0],
+  [   0.000,  0.0,  179.957, 1.05,  0.0],
+  [   0.000,  0.0,  279.034, 1.05,  0.0],
+  [   0.000,  0.0,  392.265, 1.04,  0.0],
+  [ -14.154,  2.0,  468.090, 1.03, -1.0],
+  [ -49.539, 10.0,  513.584, 1.04, -4.0],
+  [-124.352, 25.0,  528.749, 1.03, -2.0],
+  [-203.210, 41.0,  528.749, 1.04,  0.0],
+  [-231.517, 44.0,  528.749, 1.04,  0.0],
+  [-280.045, 38.0,  528.749, 1.06,  0.0],
+  [-333.628, 31.0,  516.617, 1.05, -3.0],
+  [-378.111, 28.0,  464.046, 1.03, -5.0],
+  [-371.034, 19.0,  374.067, 1.00, -4.0],
+  [-312.397,  8.0,  314.419, 1.00,  2.0],
+  [-297.232,  1.0,  240.616, 1.02,  2.0],
+  [-316.441,  0.0,  133.451, 1.03,  0.0],
+  [-322.507,  0.0,   29.319, 1.05,  0.0],
+  [-332.617,  0.0,  -47.517, 1.05,  0.0],
+  [-316.441,  0.0, -127.385, 1.02, -1.0],
+  [-280.045,  0.0, -205.232, 1.02, -2.0],
+  [-213.319,  0.7, -249.715, 1.01, -2.0],
+  [-128.396,  5.0, -254.770, 1.00, -4.0],
+  [ -49.539,  7.0, -224.440, 1.07, -4.0],
+  [   0.000,  1.0, -157.715, 1.08, -1.0],
+  [   0.000,  0.0,  -97.055, 1.06,  0.0],
+  [   0.000,  0.0,  -42.462, 1.06,  0.0],
+]
+
+drs_zones = [[0.018, 0.181], [0.276, 0.326]]
+pit_lane = [0.929, 0.989, -10.6]
+checkpoints = [0.082, 0.168, 0.247, 0.329, 0.410, 0.493, 0.608, 0.722, 0.831, 0.945]
+boost_pads = [[0.040, 0.0], [0.146, -1.6], [0.298, 1.5], [0.462, 1.2], [0.638, -1.3], [0.754, 0.0]]
+jumps = [[0.339, 8.0]]
+water_zones = [[0.022, 0.183], [0.583, 0.768]]
+steam_zones = [[0.909, 0.948]]
+
+riverbanks = [
+  [-137.0, -330.0, 81.0, 30.0],
+  [-295.0, -316.0, -137.0, -218.0],
+  [-490.0, 259.0, -260.0, 597.0],
+  [-260.0, 439.0, 105.0, 644.0],
+]
+
+[[bridges]]
+style = "suspension"
+start = 0.274
+end = 0.374
+
+
+[[landmarks]]
+block = "cloud_house"
+pos = [-4.00, 0.00, 576.00]
+yaw_deg = 180.0
+scale = 1.22
+
+[[landmarks]]
+block = "cloud_house"
+pos = [-425.00, 0.00, 388.00]
+yaw_deg = 83.0
+scale = 1.07
+
+[[landmarks]]
+block = "cloud_bridge"
+pos = [-225.00, 0.00, 528.75]
+yaw_deg = 90.0
+scale = 1.00
+
+[[landmarks]]
+block = "cloud_boiler"
+pos = [46.00, 0.00, -114.00]
+yaw_deg = -90.0
+scale = 1.00
+
+[[landmarks]]
+block = "cloud_isle"
+pos = [-65.00, 9.00, 190.00]
+yaw_deg = 137.0
+scale = 1.10
+
+[[landmarks]]
+block = "cloud_isle"
+pos = [60.00, 21.00, 332.00]
+yaw_deg = -104.0
+scale = 0.86
+
+[[landmarks]]
+block = "cloud_isle"
+pos = [-431.00, 16.00, 169.00]
+yaw_deg = 34.0
+scale = 1.19
+
+[[landmarks]]
+block = "cloud_isle"
+pos = [-262.00, 17.00, 15.00]
+yaw_deg = 32.0
+scale = 0.99
+
+[[landmarks]]
+block = "cloud_isle"
+pos = [-301.00, 8.00, -286.00]
+yaw_deg = -31.0
+scale = 1.10
+
+[[landmarks]]
+block = "cloud_isle"
+pos = [-410.00, 19.00, -83.00]
+yaw_deg = 36.0
+scale = 0.91

@@ -73,6 +73,7 @@ pub fn load(source: &str, reg: &Registry) -> Result<Vec<Cup>, String> {
         let mut seen = BTreeSet::new();
         for round in &cup.rounds {
             if round.track.is_empty()
+                || (cup.calendar && round.mode != RaceMode::CityF1GP)
                 || !round
                     .track
                     .bytes()
@@ -479,38 +480,68 @@ mod tests {
 
     #[test]
     fn a_twelve_round_calendar_resumes_independently_and_awards_once() {
-        let (mut reg, mut save) = setup("world");
-        let east = reg.cups[0].clone();
+        let (reg, mut save) = setup("world");
+        let east = &reg.cups[0];
         let first = east.resume(&reg, &save).unwrap();
         let row = first.classified([3, 1, 2, 4], None);
         assert!(first.commit(&row, &mut save));
-        let mut world = east.clone();
-        world.id = "world".into();
-        world.calendar = true;
-        world.unlock_mirror = true;
-        world.champion_coins = 3500;
-        world.rounds.clear();
-        for i in 0..12 {
-            let mut t = reg.track("shanghai_bund").clone();
-            t.id = format!("route_{i}");
-            world.rounds.push(Round {
-                track: t.id.clone(),
-                mode: RaceMode::CityF1GP,
-            });
-            reg.tracks.push(t);
-        }
-        for i in 0..12 {
+        let world = reg.cups.iter().find(|c| c.id == "world").unwrap();
+        assert!(world.calendar && world.unlock_mirror);
+        assert_eq!(world.champion_coins, 3500);
+        assert_eq!(world.check(&reg, &save), Err(Block::License(LicenseTier::Pro)));
+        save.license = LicenseTier::Pro;
+        for (i, round) in world.rounds.iter().enumerate() {
             let request = world.resume(&reg, &save).unwrap();
             assert_eq!(request.progress.next, i);
+            assert_eq!(request.station(), round);
             let result = request.classified([1, 2, 4, 3], Some((3, 39000)));
             assert!(request.commit(&result, &mut save));
+            save.persist();
+            save = reload(&save);
             assert!(!request.commit(&result, &mut save));
             assert_eq!(save.mirror_unlocked, i == 11);
+            assert_eq!(save.cup_paints.contains("#FFD048"), i == 11);
+            assert_eq!(save.won_cups.contains(&world.id), i == 11);
             assert_eq!(save.cups["east"], row);
         }
         assert_eq!(save.tour_wins, 1);
         assert_eq!(save.cups["world"].scores, [120, 72, 24, 60]);
         assert_eq!(east.resume(&reg, &save).unwrap().progress.next, 1);
+        let wallet = save.coins;
+        save.set_paint("#FFD048").unwrap();
+        assert_eq!(save.coins, wallet);
+        clean(&save);
+    }
+
+    #[test]
+    fn each_regional_title_unlocks_its_own_gear_and_feeds_the_f1_calendar() {
+        use crate::registry::cosmetics::Series;
+
+        let (reg, mut save) = setup("regional");
+        let mut rounds = Vec::new();
+        let tiers = [LicenseTier::L2, LicenseTier::L1, LicenseTier::L1, LicenseTier::Pro];
+        for (series, tier) in Series::ALL.into_iter().zip(tiers) {
+            let cup = reg.cups.iter().find(|c| c.id == series.cup()).unwrap();
+            assert_eq!(cup.required(&reg), Ok(tier));
+            save.license = LicenseTier::L3;
+            assert_eq!(cup.check(&reg, &save), Err(Block::License(tier)));
+            save.license = tier;
+            for (index, round) in cup.rounds.iter().enumerate() {
+                rounds.push(round.track.as_str());
+                let request = cup.resume(&reg, &save).unwrap();
+                let result = request.classified([1, 2, 3, 4], None);
+                assert!(request.commit(&result, &mut save));
+                assert_eq!(save.won_cups.contains(series.cup()), index == 2);
+                assert_eq!(save.cup_paints.contains(cup.paint.as_ref().unwrap()), index == 2);
+                assert!(!save.mirror_unlocked);
+            }
+        }
+        assert_eq!(save.cup_paints.len(), 4);
+        let world = reg.cups.iter().find(|c| c.calendar).unwrap();
+        assert_eq!(rounds.len(), 12);
+        assert_eq!(rounds.len(), reg.tracks.iter().filter(|t| !t.is_lab).count());
+        assert!(world.rounds.iter().all(|r| r.mode == RaceMode::CityF1GP));
+        assert!(rounds.into_iter().eq(world.rounds.iter().map(|r| r.track.as_str())));
     }
 
     #[test]
@@ -534,7 +565,9 @@ mod tests {
         let (mut reg, mut save) = setup("route");
         save.active_kart_mut().upgrades.engine = 4;
         let mut reference = None;
-        for id in ["shanghai_bund", "beijing_axis", "chongqing_8d"] {
+        for track in reg.tracks.iter().filter(|t| !t.is_lab) {
+            let id = track.id.as_str();
+            save.license = track.required_license().max(LicenseTier::L2);
             let mut tt = RaceSession::new(&reg, &save, RaceMode::TimeAttack, id, None, None);
             assert_eq!(tt.ref_sectors, [0; 3]);
             for _ in 0..(120 * 210) {

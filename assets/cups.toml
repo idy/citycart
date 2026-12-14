@@ -25,3 +25,54 @@ rounds = [
     { track = "vegas_strip", mode = "CityF1GP" },
     { track = "sf_goldengate", mode = "Knockout" },
 ]
+
+[[cups]]
+id = "euro"
+name = "European Cup"
+name_zh = "欧陆杯"
+version = 1
+champion_coins = 2000
+paint = "#17B58A"
+rounds = [
+    { track = "paris_arc", mode = "CheckpointRush" },
+    { track = "london_bridge", mode = "Knockout" },
+    { track = "monaco_gp", mode = "CityF1GP" },
+]
+
+[[cups]]
+id = "fantasy"
+name = "Fantasy Cup"
+name_zh = "幻想银幕杯"
+version = 1
+champion_coins = 2400
+paint = "#AD5EFF"
+rounds = [
+    { track = "gotham_rain", mode = "CheckpointRush" },
+    { track = "cyber_2077", mode = "Knockout" },
+    { track = "cloud_bathhouse", mode = "CityF1GP" },
+]
+
+# A separate F1 season. Only a championship win opens the mirror circuits.
+[[cups]]
+id = "world"
+name = "World Finals"
+name_zh = "世界总决赛"
+version = 1
+calendar = true
+champion_coins = 3500
+paint = "#FFD048"
+unlock_mirror = true
+rounds = [
+    { track = "shanghai_bund", mode = "CityF1GP" },
+    { track = "beijing_axis", mode = "CityF1GP" },
+    { track = "chongqing_8d", mode = "CityF1GP" },
+    { track = "nyc_times", mode = "CityF1GP" },
+    { track = "vegas_strip", mode = "CityF1GP" },
+    { track = "sf_goldengate", mode = "CityF1GP" },
+    { track = "paris_arc", mode = "CityF1GP" },
+    { track = "london_bridge", mode = "CityF1GP" },
+    { track = "monaco_gp", mode = "CityF1GP" },
+    { track = "gotham_rain", mode = "CityF1GP" },
+    { track = "cyber_2077", mode = "CityF1GP" },
+    { track = "cloud_bathhouse", mode = "CityF1GP" },
+]

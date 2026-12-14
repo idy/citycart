@@ -58,6 +58,10 @@ impl LicenseTier {
             .find(|tier| tier.code().eq_ignore_ascii_case(code))
     }
 
+    pub fn prerequisite(self) -> Option<Self> {
+        Some(Self::ALL[(self as usize).checked_sub(1)?])
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             LicenseTier::Rookie => "ROOKIE",
@@ -836,7 +840,7 @@ impl SaveData {
             (LicenseTier::Pro, &["pro_1", "pro_2"]),
         ];
         for (tier, reqs) in checks {
-            if self.license < tier && reqs.iter().all(|id| self.passed_exams.contains(*id)) {
+            if tier.prerequisite() == Some(self.license) && reqs.iter().all(|id| self.passed_exams.contains(*id)) {
                 self.license = tier;
                 let bonus = tier.pass_bonus();
                 self.earn_coins(bonus);

@@ -281,6 +281,11 @@ pub fn rrect(x: f32, y: f32, w: f32, h: f32, radius: f32, fill: Color) {
     with_painter(|p| p.rect(x, y, w, h, radius, fill));
 }
 
+/// Small HUD markers share rayui's anti-aliased shape atlas.
+pub fn disc(center: Vector2, radius: f32, color: Color) {
+    with_painter(|p| p.circle(center.x, center.y, radius, color));
+}
+
 pub fn panel(x: f32, y: f32, w: f32, h: f32, alpha: f32) {
     rrect(x + 2.0, y + 4.0, w, h, 14.0, rgba(0x0B1328, 0.36 * alpha));
     rrect(
@@ -702,13 +707,11 @@ pub fn seg_bar(x: f32, y: f32, w: f32, h: f32, frac: f32, col: Color, gain: f32,
 
 /// A gold coin with an ink rim.
 pub fn coin(cx: f32, cy: f32, r: f32) {
-    unsafe {
-        ffi::DrawCircleV(v2(cx, cy + 1.5), r + 1.5, INK);
-        ffi::DrawCircleV(v2(cx, cy), r + 1.5, INK);
-        ffi::DrawCircleV(v2(cx, cy), r, rgb(0xE5A400));
-        ffi::DrawCircleV(v2(cx - r * 0.12, cy - r * 0.12), r * 0.78, pal::GOLD);
-        ffi::DrawCircleV(v2(cx - r * 0.32, cy - r * 0.34), r * 0.24, rgba(0xFFF6C2, 0.9));
-    }
+    disc(v2(cx, cy + 1.5), r + 1.5, INK);
+    disc(v2(cx, cy), r + 1.5, INK);
+    disc(v2(cx, cy), r, rgb(0xE5A400));
+    disc(v2(cx - r * 0.12, cy - r * 0.12), r * 0.78, pal::GOLD);
+    disc(v2(cx - r * 0.32, cy - r * 0.34), r * 0.24, rgba(0xFFF6C2, 0.9));
 }
 
 /// Coin chip: dark rounded pill with a coin and an amount.

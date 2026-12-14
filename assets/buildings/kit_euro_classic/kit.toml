@@ -1,0 +1,242 @@
+id = "kit_euro_classic"
+name = "European Boulevards and Harbours"
+name_zh = "欧陆石砌与海港"
+palette = "palette.png"
+
+[[blocks]]
+id = "london_leaf"
+role = "structure"
+glb = "london_leaf.glb"
+weight = 1
+footprint = [16.0, 14.0]
+
+[[blocks]]
+id = "coin"
+role = "pickup"
+glb = "coin.glb"
+weight = 1
+footprint = [0.9, 0.9]
+
+[[blocks]]
+id = "checkpoint_arch"
+role = "checkpoint"
+glb = "checkpoint_arch.glb"
+weight = 1
+footprint = [18.0, 1.6]
+
+[[blocks]]
+id = "streetlamp_tree"
+role = "prop"
+glb = "streetlamp_tree.glb"
+weight = 1
+footprint = [2.4, 2.3]
+
+[[blocks]]
+id = "paris_lamp"
+role = "prop"
+glb = "paris_lamp.glb"
+weight = 1
+footprint = [2.4, 2.5]
+
+[[blocks]]
+id = "paris_street_0"
+role = "roadside"
+glb = "paris_street_0.glb"
+weight = 1
+footprint = [16.0, 9.0]
+
+[[blocks]]
+id = "paris_street_1"
+role = "roadside"
+glb = "paris_street_1.glb"
+weight = 1
+footprint = [16.24, 9.0]
+
+[[blocks]]
+id = "paris_street_2"
+role = "roadside"
+glb = "paris_street_2.glb"
+weight = 1
+footprint = [16.48, 9.0]
+
+[[blocks]]
+id = "london_lamp"
+role = "prop"
+glb = "london_lamp.glb"
+weight = 1
+footprint = [2.4, 2.5]
+
+[[blocks]]
+id = "london_street_0"
+role = "roadside"
+glb = "london_street_0.glb"
+weight = 1
+footprint = [16.0, 9.0]
+
+[[blocks]]
+id = "london_street_1"
+role = "roadside"
+glb = "london_street_1.glb"
+weight = 1
+footprint = [16.24, 9.0]
+
+[[blocks]]
+id = "london_street_2"
+role = "roadside"
+glb = "london_street_2.glb"
+weight = 1
+footprint = [16.48, 9.0]
+
+[[blocks]]
+id = "monaco_lamp"
+role = "prop"
+glb = "monaco_lamp.glb"
+weight = 1
+footprint = [2.4, 2.5]
+
+[[blocks]]
+id = "monaco_street_0"
+role = "roadside"
+glb = "monaco_street_0.glb"
+weight = 1
+footprint = [16.0, 9.0]
+
+[[blocks]]
+id = "monaco_street_1"
+role = "roadside"
+glb = "monaco_street_1.glb"
+weight = 1
+footprint = [16.24, 9.0]
+
+[[blocks]]
+id = "monaco_street_2"
+role = "roadside"
+glb = "monaco_street_2.glb"
+weight = 1
+footprint = [16.48, 9.0]
+
+[[blocks]]
+id = "paris_arc"
+role = "landmark"
+glb = "paris_arc.glb"
+weight = 1
+footprint = [45.0, 14.0]
+
+[[blocks]]
+id = "paris_eiffel"
+role = "landmark"
+glb = "paris_eiffel.glb"
+weight = 1
+footprint = [38.0, 38.0]
+
+[[blocks]]
+id = "paris_fountain"
+role = "landmark"
+glb = "paris_fountain.glb"
+weight = 1
+footprint = [42.0, 42.0]
+
+[[blocks]]
+id = "paris_obelisk"
+role = "landmark"
+glb = "paris_obelisk.glb"
+weight = 1
+footprint = [12.0, 12.0]
+
+[[blocks]]
+id = "paris_cafe"
+role = "landmark"
+glb = "paris_cafe.glb"
+weight = 1
+footprint = [17.0, 20.0]
+
+[[blocks]]
+id = "london_tower"
+role = "landmark"
+glb = "london_tower.glb"
+weight = 1
+footprint = [42.0, 18.0]
+
+[[blocks]]
+id = "london_links"
+role = "landmark"
+glb = "london_links.glb"
+weight = 1
+footprint = [32.0, 241.0]
+
+[[blocks]]
+id = "london_ben"
+role = "landmark"
+glb = "london_ben.glb"
+weight = 1
+footprint = [11.0, 11.0]
+
+[[blocks]]
+id = "london_bus"
+role = "landmark"
+glb = "london_bus.glb"
+weight = 1
+footprint = [3.5, 11.0]
+
+[[blocks]]
+id = "london_wheel"
+role = "landmark"
+glb = "london_wheel.glb"
+weight = 1
+footprint = [56.0, 8.0]
+
+[[blocks]]
+id = "london_terminal"
+role = "landmark"
+glb = "london_terminal.glb"
+weight = 1
+footprint = [39.0, 19.0]
+
+[[blocks]]
+id = "monaco_casino"
+role = "landmark"
+glb = "monaco_casino.glb"
+weight = 1
+footprint = [50.0, 28.0]
+
+[[blocks]]
+id = "monaco_hotel"
+role = "landmark"
+glb = "monaco_hotel.glb"
+weight = 1
+footprint = [37.0, 16.0]
+
+[[blocks]]
+id = "monaco_tunnel"
+role = "landmark"
+glb = "monaco_tunnel.glb"
+weight = 1
+footprint = [34.0, 98.0]
+
+[[blocks]]
+id = "monaco_yacht"
+role = "landmark"
+glb = "monaco_yacht.glb"
+weight = 1
+footprint = [12.0, 33.0]
+
+[[blocks]]
+id = "monaco_deck"
+role = "landmark"
+glb = "monaco_deck.glb"
+weight = 1
+footprint = [29.0, 15.0]
+
+[[blocks]]
+id = "monaco_spa"
+role = "landmark"
+glb = "monaco_spa.glb"
+weight = 1
+footprint = [39.0, 17.0]
+
+[[blocks]]
+id = "london_quay"
+role = "landmark"
+glb = "london_quay.glb"
+weight = 1
+footprint = [54.0, 15.0]

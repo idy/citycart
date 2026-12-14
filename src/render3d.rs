@@ -17,9 +17,11 @@ use crate::track::{BuildingPlacement, PracticeArena, TrackGeom};
 use raylib_sys::{self as ffi, Color, RenderTexture2D, Shader, Texture2D};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CString;
+use std::rc::Rc;
 
 mod bridges;
 mod city;
+mod district;
 use city::{Chunk, Kind};
 mod paving;
 mod cosmetics;
@@ -52,8 +54,13 @@ uniform float rimAmt;
 uniform float fogStart;
 uniform float fogEnd;
 uniform float panorama;
+#ifdef GL_ES
+uniform mediump float portrait;
+#else
 uniform float portrait;
+#endif
 uniform vec3 shadowMap;
+uniform float cityTime;
 varying vec2 vUV;
 varying vec4 vCol;
 varying vec3 vLight;
@@ -94,7 +101,35 @@ void main() {
         vLight = vec3(.825,.803,.815) + vec3(.211,.20,.19)*key
                + vec3(.086,.091,.116)*fill;
     }
-    vFog = smoothstep(fogStart, fogEnd, dist) * 0.84;
+    // District materials use small integer tags in otherwise opaque alpha.
+    // Reflect the camera ray per vertex, then re-use the colour varying.
+    float tag = vertexColor.a * 255.0;
+    if (tag > 0.5 && tag < 8.5 && portrait == 0.0) {
+        if (tag < 3.5 || tag > 6.5) {
+            vec3 ray = tag > 7.5 ? wPos - camPos : reflect(wPos - camPos, n);
+            vCol = vec4(ray, tag + 1.0);
+            vRim = vec3(0.0, 0.0, cityTime);
+        } else {
+            float wave = sin(wPos.y * .26 - cityTime * 2.0);
+            vCol.a = 1.0;
+            if (tag < 4.5) {
+                // The Sphere and the stacked holographic display.
+                float band = .5 + .5 * sin(cityTime * 2.0 - vUV.y * 31.416);
+                vLight = vec3(1.12,1.12,1.24) + vec3(.34,.60,.45) * band;
+                vRim = vec3(.09,.21,.27) * band * band;
+            } else if (tag < 5.5) {
+                vLight = vec3(1.27,1.22,1.19) + .09 * wave;
+                vRim = vec3(.028,.018,.004);
+            } else {
+                // Transparent guide strips on the magnetic rail structures.
+                vLight = vec3(1.15,1.3,1.5);
+                vRim = vec3(.06,.20,.29) * (.65 + .35*wave);
+                vCol.a = .48 + .17 * wave;
+            }
+            vShadow.z = 1.0;
+        }
+    }
+    vFog = smoothstep(fogStart, fogEnd, dist) * (vCol.a > 7.5 ? 0.08 : 0.84);
 }
 "#;
 
@@ -107,10 +142,15 @@ varying float vFog;
 varying vec3 vShadow;
 uniform sampler2D texture0;
 uniform sampler2D shadowHeight;
+uniform sampler2D skyline;
 uniform vec3 fogCol;
 uniform float alphaScale;
 uniform float mipBias;
+#ifdef GL_ES
+uniform mediump float portrait;
+#else
 uniform float portrait;
+#endif
 void main() {
     vec4 tex = texture2D(texture0, vUV, mipBias);
     // Negative U marks the vertex-coloured return faces and the racing suit.
@@ -122,6 +162,60 @@ void main() {
         tex.a = 1.0;
     }
     vec3 lit = tex.rgb * vCol.rgb * vLight + vRim;
+    float opacity = vCol.a;
+    if (vCol.a > 1.5) {
+        // Mirror the same two skyline halves as the sky cylinder. The
+        // piecewise azimuth keeps high-frequency trig out of the fragment pass.
+        // Scale first: even on mediump hardware the squared distance to
+        // the far shore must not overflow.
+        vec3 ray = vCol.rgb * .03125;
+        float x = abs(ray.x) / (abs(ray.x) + abs(ray.z) + .0003);
+        float azimuth = sign(ray.x) * (ray.z < 0.0 ? 2.0-x : x);
+        float up = max(ray.y,0.0) * inversesqrt(max(dot(ray.xz,ray.xz),.0001));
+        float u = 1.0 - abs(fract(.24 - .25 * azimuth) * 2.0 - 1.0);
+        float v = .88 - 1.25 * up;
+        float edge = abs(vUV.x - .5);
+        float flow = fract(vUV.y * 4.0 + vRim.z * .15915);
+        float ripple = abs(flow - .5) * 2.0 - .5;
+        float grain = tex.g - .32;
+        vec3 sky = texture2D(skyline, vec2(u + .003 * ripple, clamp(v + .08 * grain + .013 * ripple,.08,.89))).rgb;
+        float fresnel = clamp(.93 - .82 * up, .18, .83);
+        opacity = 1.0;
+        if (vCol.a > 8.5) {
+            // At the far end of the tide line the raised timber deck must
+            // disappear with its supports instead of hanging across the sky.
+            lit = mix(tex.rgb * vLight, sky, smoothstep(5.,8.,length(ray)));
+        } else if (vCol.a < 2.5) {
+            // A thin film of rain with faint pools near the kerbs.
+            float sheen = (.23 + edge*.46) * fresnel;
+            lit = mix(tex.rgb * vLight, sky * vec3(.73,.84,1.0), sheen);
+        } else if (vCol.a < 3.5 || vCol.a > 7.5) {
+            // Shallow tidal water; submerged sleepers and two parallel rails.
+            lit = mix(vec3(.075,.455,.58), sky, fresnel * .91);
+            lit += vec3(.03,.049,.053) * ripple;
+            if (vCol.a < 3.5) {
+                float d = abs(edge - .152);
+                float ties = (1.0 - smoothstep(.07,.13,abs(fract(vUV.y*12.0)-.5))) * smoothstep(.018,.072,up);
+                lit = mix(lit,vec3(.13,.22,.24),ties * .57 * (1.0-smoothstep(.20,.21,edge)));
+                lit = mix(lit,vec3(.075,.19,.26),1.0-smoothstep(.012,.015,d));
+                lit = mix(lit,vec3(.90,.89,.71),1.0-smoothstep(.006,.009,d));
+                lit = mix(lit,vec3(1.0,.98,.91),1.0-smoothstep(.001,.004,d));
+                lit += vec3(.45,.43,.30) * smoothstep(.391,.420,edge);
+            }
+        } else {
+            // Translucent elevated guideway. Bright edge traces stay readable
+            // against the lower deck, even on banked sections.
+            float rail = 1.0 - smoothstep(.006,.010,abs(edge-.388));
+            float joint = 1.0 - smoothstep(.006,.026,abs(fract(vUV.y * 3.0)-.5));
+            float seam = 1.0 - smoothstep(.002,.006,abs(edge-.227));
+            float dash = (1.0-smoothstep(.005,.010,edge))*step(.46,fract(vUV.y*3.0));
+            vec3 neon = mix(vec3(.08,.94,1.0),vec3(1.0,.18,.63),step(.5,vUV.x));
+            lit = vec3(.024,.093,.23) + sky * (.11 + fresnel * .27) + neon*(.19*joint + .24*edge + .42*seam);
+            lit = mix(lit, neon, rail);
+            lit = mix(lit, vec3(.45,.88,1.),dash*.73);
+            opacity = .77 + .20 * rail;
+        }
+    }
     float shadow = 0.0;
     if (vShadow.z < 1.0) {
         // Compare each of four neighbouring depths before averaging the shade.
@@ -135,7 +229,7 @@ void main() {
     lit *= mix(vec3(1.0), vec3(0.66, 0.75, 0.86), shadow);
     vec3 rolled = lit / (vec3(1.0) + max(lit - vec3(0.87), vec3(0.0)) * 0.56);
     vec3 outCol = mix(rolled, fogCol, vFog);
-    FRAG = vec4(outCol, tex.a * vCol.a * alphaScale);
+    FRAG = vec4(outCol, tex.a * opacity * alphaScale);
 }
 "#;
 
@@ -196,6 +290,8 @@ struct ShaderLocs {
     panorama: i32,
     portrait: i32,
     shadow_height: i32,
+    city_time: i32,
+    skyline: i32,
     shadow_map: i32,
     alpha_scale: i32,
     mip_bias: i32,
@@ -225,6 +321,8 @@ impl ShaderLocs {
             panorama: loc("panorama"),
             portrait: loc("portrait"),
             shadow_height: loc("shadowHeight"),
+            city_time: loc("cityTime"),
+            skyline: loc("skyline"),
             shadow_map: loc("shadowMap"),
             alpha_scale: loc("alphaScale"),
             mip_bias: loc("mipBias"),
@@ -246,7 +344,9 @@ pub struct BakedTrack3D {
     /// Buildings and props share a draw per stretch. Landmarks retain a longer sightline.
     building_chunks: Vec<Chunk>,
     mirrored: bool,
-    pub palette_tex: Option<OwnedTexture>,
+    pub palette_tex: Option<Rc<OwnedTexture>>,
+    bridge_leaf:Option<GpuMesh>,
+    glass: Option<GpuMesh>,
     pub sky_top: Color,
     pub sky_horizon: Color,
     pub fog_color: Color,
@@ -670,6 +770,7 @@ pub struct Renderer3D {
     shadow_mesh: GpuMesh,
     plaza_mesh: GpuMesh,
     showroom_skyline: Option<GpuMesh>,
+    showroom_palette: Rc<OwnedTexture>,
     baked: Option<BakedTrack3D>,
     fbo: Option<RenderTexture2D>,
 
@@ -1670,6 +1771,7 @@ impl Renderer3D {
             shadow_mesh: make_shadow_disc(),
             plaza_mesh: make_showroom_plaza(),
             showroom_skyline,
+            showroom_palette: Rc::new(load_texture_file(&metro.dir.join(&metro.palette)).ok_or("missing showroom palette")?),
             baked: None,
             fbo,
             cur_vp: M4::IDENTITY,
@@ -1694,6 +1796,24 @@ impl Renderer3D {
         self.last_skid_r = None;
     }
 
+    fn select_horizon(&mut self, reg: &Registry, track_id: &str) {
+        if self.horizon_id != track_id {
+            self.horizon = None;
+            self.horizon = make_horizon(reg, track_id);
+            self.horizon_id.clear();
+            self.horizon_id.push_str(track_id);
+        }
+    }
+
+    fn city_palette(&self, reg: &Registry, path: &std::path::Path) -> Option<Rc<OwnedTexture>> {
+        let metro = reg.kit("modern_metro");
+        if path == metro.dir.join(&metro.palette) {
+            Some(Rc::clone(&self.showroom_palette))
+        } else {
+            load_texture_file(path).map(Rc::new)
+        }
+    }
+
     /// Bakes textured `road.png` asphalt + curbs, Bund sidewalks, Pit Lane, DRS strips,
     /// corner chevrons, start/finish gantry, Huangpu River, and 40m batched facade-mapped city chunks.
     fn ensure_track_baked(&mut self, reg: &Registry, def: &TrackDef, track: &TrackGeom, city_gp: bool) {
@@ -1704,14 +1824,11 @@ impl Renderer3D {
         {
             return;
         }
-        self.baked=None;
-        if self.horizon_id!=def.id {
-            self.horizon=None;
-            self.horizon=make_horizon(reg,&def.id);
-            self.horizon_id.clone_from(&def.id);
-        }
+        self.baked = None;
+        self.riders.release_previews();
+        self.select_horizon(reg, &def.id);
         let kit=reg.kit(&def.kit);
-        let kit_meshes=city::blocks(kit,&track.buildings,self.handheld_mode);
+        let mut kit_meshes=city::blocks(kit,&track.buildings,self.handheld_mode);
         if let Some(arena) = track.arena {
             let mut grouped = BTreeMap::<(i32, i32), CpuMesh>::new();
             {
@@ -1733,6 +1850,8 @@ impl Renderer3D {
                 track_id: track.id.clone(),
             mirrored:def.mirrored,
                 city_gp,
+                bridge_leaf:None,
+                glass: None,
                 road_mesh: None,
                 road_tex: None,
                 paving: None,
@@ -1741,7 +1860,7 @@ impl Renderer3D {
                 shadows: None,
                 props_chunks: Vec::new(),
                 building_chunks,
-                palette_tex: load_texture_file(&kit.dir.join(&kit.palette)),
+                palette_tex: self.city_palette(reg, &kit.dir.join(&kit.palette)),
                 sky_top: parse_hex_color(&def.sky_top),
                 sky_horizon: parse_hex_color(&def.sky_horizon),
                 fog_color: parse_hex_color(&def.fog_color),
@@ -1749,6 +1868,7 @@ impl Renderer3D {
             return;
         }
         let mut road = CpuMesh::default();
+        let mut glass = district::prepare(track, &mut kit_meshes);
         let n_chunks = (track.total_len / PROP_CHUNK_M).ceil() as usize + 1;
         let mut prop_chunks: Vec<[CpuMesh; 2]> = (0..n_chunks).map(|_| Default::default()).collect();
         let chunk_of = |s: f32| ((s.max(0.0) / PROP_CHUNK_M) as usize).min(n_chunks - 1);
@@ -1776,16 +1896,22 @@ impl Renderer3D {
             let b_l = b.pos - b.right * (b.half_width + cw);
             let b_r = b.pos + b.right * (b.half_width + cw);
             let [v0, v1] = paving::tile_v(i, tile_step, 0.0);
-            push_quad_uv(
-                &mut road,
-                a_l.lerp(a_r, inset),
-                a_r.lerp(a_l, inset),
-                b_r.lerp(b_l, inset),
-                b_l.lerp(b_r, inset),
-                up,
-                [[inset, v0], [1.0 - inset, v0], [1.0 - inset, v1], [inset, v1]],
-                [255, 255, 255, 255],
-            );
+            let surface_tag = district::surface(track, a);
+            let maglev = surface_tag == district::MAGLEV;
+            // Retain the unraised surface on either side of the two hinge lines.
+            let opens = district::under_leaf(track, a, b);
+            if !opens {
+                push_quad_uv(
+                    if maglev { &mut glass } else { &mut road },
+                    a_l.lerp(a_r, inset),
+                    a_r.lerp(a_l, inset),
+                    b_r.lerp(b_l, inset),
+                    b_l.lerp(b_r, inset),
+                    up,
+                    [[inset, v0], [1.0 - inset, v0], [1.0 - inset, v1], [inset, v1]],
+                    [255, 255, 255, surface_tag],
+                );
+            }
 
             // Older kits have a full-width road texture and plain stone sidewalks.
             if paving.is_none() {
@@ -1875,7 +2001,7 @@ impl Renderer3D {
                 let skirt = [184, 192, 206, 255];
                 push_quad(left, b_l - up * 1.5, a_l - up * 1.5, a_l, b_l, -a.right, skirt);
                 push_quad(right, a_r - up * 1.5, b_r - b.up * 1.5, b_r, a_r, a.right, skirt);
-                if a.pos.y.max(b.pos.y)>4.0 {
+                if a.pos.y.max(b.pos.y)>4.0 && !maglev && !opens {
                     // Concrete soffit visible at the two Chongqing crossings.
                     push_quad(left, a_l-up*1.5, b_l-b.up*1.5, b_r-b.up*1.5, a_r-up*1.5, -up, [78,89,106,255]);
                     if i%8==0 && a.pos.y>5.0 && !def.bridges.iter().any(|span|(span.start..=span.end).contains(&a.t)) {
@@ -1997,7 +2123,8 @@ impl Renderer3D {
 
         if paving.is_some() {
             paving::boost_pads(&mut road, track);
-            for &[at,_] in &def.jumps {
+            for (jump,&[at,_]) in def.jumps.iter().enumerate() {
+                if def.id=="london_bridge" && jump==0 {continue}
                 paving::ramp(&mut road,track,at*track.total_len);
             }
             for bridge in &def.bridges {
@@ -2085,7 +2212,12 @@ impl Renderer3D {
         }
 
         // Merge roadside props and buildings that share the palette into one draw per stretch.
-        let palette_tex = load_texture_file(&surface(&kit.palette));
+        if !track.water_zones.is_empty() {
+            // Extend the reflections beneath the shoreline all the way out
+            // to the far plane, including beyond the short kerb draw range.
+            push_flat_rect(&mut ground, [-930.,930.], [-930.,1100.], ground_y-0.12, [255,255,255,district::SHORE]);
+        }
+        let palette_tex = self.city_palette(reg, &surface(&kit.palette));
         let road_tex = load_texture_repeat(&surface("road.png"));
         if !GLES && !self.handheld_mode {
             for texture in road_tex.iter().chain(paving.iter().map(|edge| &edge.texture)) {
@@ -2191,6 +2323,10 @@ impl Renderer3D {
             track_id: track.id.clone(),
             mirrored:def.mirrored,
             city_gp,
+            bridge_leaf: if def.id=="london_bridge" {
+                load_static_cpu_glb(&kit.dir.join("london_leaf.glb")).ok().and_then(|leaf|leaf.upload())
+            } else {None},
+            glass: glass.upload(),
             road_mesh: road.upload(),
             road_tex,
             paving,
@@ -2310,6 +2446,7 @@ impl Renderer3D {
         self.set_f32(self.locs.alpha_scale, 1.0);
         // Until a circuit's light map is bound, sample below the shadow threshold.
         self.bind_shadow_map(None);
+        self.bind_skyline();
         if let Some((mesh, texture)) = &self.horizon {
             let (gpu, tris, tex) = (mesh.mesh, mesh.tris, texture.tex);
             self.set_f32(self.locs.panorama, 1.0);
@@ -2340,6 +2477,8 @@ impl Renderer3D {
     fn end_pass(&mut self, fb_w: i32, fb_h: i32) {
         unsafe {
             ffi::rlDisableVertexArray();
+            ffi::rlActiveTextureSlot(2);
+            ffi::rlDisableTexture();
             ffi::rlActiveTextureSlot(1);
             ffi::rlDisableTexture();
             ffi::rlActiveTextureSlot(0);
@@ -2736,7 +2875,7 @@ impl Renderer3D {
     ) {
         let p = sim.player();
         let slip = p.slip_angle.abs();
-        if slip > 0.10 && p.speed > 14.0 && p.flight.height==0. {
+        if slip > 0.10 && p.speed > 14.0 && p.flight.height==0. && !sim.track.water_at(p.s) {
             let road = road_pose(&sim.track, p);
             let mut wheel_l = v3(0.58, 0.047, -0.72);
             let mut wheel_r = v3(-0.58, 0.047, -0.72);
@@ -2849,6 +2988,7 @@ impl Renderer3D {
                 fx_alpha(rgb(0x161A23), sk.alpha),
             );
         }
+        let district_quads = district::ambient(sim, self.cam_pos, view);
         let exhaust_quads = exhausts
             .iter()
             .map(|&exhaust| draw_exhaust(exhaust, view, time_s))
@@ -2865,7 +3005,7 @@ impl Renderer3D {
             ffi::rlDisableColorBlend();
         }
         self.last_draws += 1;
-        self.last_tris += (shadows.len() * 2 + self.skids.len() + particle_quads + exhaust_quads) * 2;
+        self.last_tris += (shadows.len() * 2 + self.skids.len() + particle_quads + exhaust_quads + district_quads) * 2;
         self.bound_vao = 0;
         self.bound_tex = 0;
     }
@@ -2972,12 +3112,13 @@ impl Renderer3D {
             let bend=cam_right.dot(following.fwd-here.fwd).clamp(-0.7,0.7);
             (here.fwd.y.clamp(-0.3,0.3)*forward,cam_right*(bend*forward*1.9))
         };
-        let bounce=if sim.motion_fx{p.flight.landing_pulse()}else{0.};
+        let flight = district::pose(sim, p);
+        let bounce=if sim.motion_fx{flight.landing_pulse()}else{0.};
         let desired_cam = p.pos - cam_fwd * (6.8 + 2.8 * grid)
             + cam_right * (lat_swing + 1.5 * grid)
-            + v3(0.0, 3.4 + 2.2 * grid - 5.0*grade + p.flight.height*0.44-bounce, 0.0);
+            + v3(0.0, 3.4 + 2.2 * grid - 5.0*grade + flight.height*0.44-bounce, 0.0);
         let desired_tgt = p.pos + cam_fwd * 8.0 + lead
-            + v3(0.0, 0.12+6.0*grade+p.flight.height*0.5, 0.0);
+            + v3(0.0, 0.12+6.0*grade+flight.height*0.5, 0.0);
         if snap {
             self.cam_pos = desired_cam;
             self.cam_target = desired_tgt;
@@ -3007,6 +3148,7 @@ impl Renderer3D {
         let view = RaceView::new(eye, self.cam_target, fovy, vp_w.max(1) as f32 / vp_h.max(1) as f32);
         self.begin_pass(eye, self.cam_target, fovy, vp_x, vp_y, vp_w, vp_h, fog_col, 54.0, 336.0);
         self.bind_shadow_map(self.baked.as_ref().and_then(|baked| baked.shadows.as_ref()));
+        self.set_f32(self.locs.city_time, sim.race_time_s.rem_euclid(std::f32::consts::TAU));
         if matches!(sim.track_def.id.as_str(),"chongqing_8d"|"vegas_strip"|"gotham_rain"|"london_bridge"|"cyber_2077"){
             self.set_vec3(self.locs.sun_col,[0.94,0.78,0.81]);
             self.set_vec3(self.locs.shade_col,[0.49,0.48,0.70]);
@@ -3053,6 +3195,21 @@ impl Renderer3D {
                 self.draw_raw(m, t, white, rgb(0xFFFFFF), M4::IDENTITY);
             }
 
+        }
+
+        // Both spans share a single asset and analytic motion with the physics.
+        if let Some(baked)=&self.baked {
+            if let Some(leaf)=&baked.bridge_leaf {
+                let bound=Bounds{center:v3(0.,12.,0.),half:v3(8.,3.,15.)};
+                if view.sees(bound,190.){
+                    let atlas=baked.palette_tex.as_ref().map_or(white,|p|p.tex);
+                    let (mesh,tris)=(leaf.mesh,leaf.tris);
+                    for dir in [-1.0f32,1.]{
+                        let model=district::leaf_pose(dir, sim.race_time_s);
+                        self.draw_raw(mesh,tris,atlas,rgb(0xffffff),model);
+                    }
+                }
+            }
         }
 
         // Only Checkpoint Rush has checkpoint arches. Give the next one the strongest signal.
@@ -3140,16 +3297,18 @@ impl Renderer3D {
                 continue;
             }
             let road = road_pose(&sim.track, r);
+            let flight = district::pose(sim, r);
             if r.style != AiStyle::Ghost {
+                let floor=road.mul(M4::translate(v3(0.,flight.deck,0.))).mul(M4::rot_x(if flight.deck>0.{-flight.slope}else{0.}));
                 shadows.push(if r.vehicle_def.bicycle() {
-                    road.mul(M4::scale(v3(0.46, 1.0, 1.0)))
+                    floor.mul(M4::scale(v3(0.46, 1.0, 1.0)))
                 } else {
-                    road
+                    floor
                 });
             }
             let boost_cue = if ri == 0 { sim.boost_fx } else { None };
-            let mut world = road.mul(M4::translate(v3(0.,r.flight.height,0.)))
-                .mul(M4::rot_x(r.flight.pitch())).mul(M4::rot_z(r.roll));
+            let mut world = road.mul(M4::translate(v3(0.,flight.height,0.)))
+                .mul(M4::rot_x(flight.pitch())).mul(M4::rot_z(r.roll));
             if let Some((kind, age)) = boost_cue {
                 let ignition = boost_envelope(kind, age).1;
                 let lift = match kind {
@@ -3272,6 +3431,17 @@ impl Renderer3D {
     ) {
         self.last_draws = 0;
         self.last_tris = 0;
+        // The turntable uses its own skyline mesh and the shared palette.
+        // It needs no race road, shadow map, kerbs or city chunks.
+        self.baked = None;
+        self.select_horizon(reg, "shanghai_bund");
+        let vehicle = reg.vehicle(&kart.vehicle_id);
+        if cam.fov <= 15.0 {
+            self.riders.prepare_preview(driver_index, riders::Preview::Studio);
+        } else if vehicle.has_rider() {
+            let view = if vehicle.bicycle() { riders::Preview::Bicycle } else { riders::Preview::Kart };
+            self.riders.prepare_preview(driver_index, view);
+        }
         if cam.fov <= 15.0 {
             // A level studio lens keeps the wheel and handlebar clear of the
             // face. The same fully modelled head is used in the riding poses.
@@ -3282,20 +3452,13 @@ impl Renderer3D {
             let panel = &self.riders.backdrop;
             self.draw_raw(panel.mesh, panel.tris, self.white_tex.tex, rgb(0xffffff), M4::IDENTITY);
             self.set_f32(self.locs.panorama, 0.);
-            let driver = &self.riders.studio[driver_index % self.riders.studio.len()];
+            let driver = self.riders.model(driver_index, false, true);
             let base = M4::translate(v3(0., 0.395, 0.)).mul(M4::rot_y(orbit_yaw));
             self.draw_portrait(driver.gpu.mesh, driver.span(kart.cosmetics.helmet), base);
             self.end_pass(fb_w, fb_h);
             return;
         }
-        if self.baked.as_ref().is_none_or(|b|b.track_id!="shanghai_bund" || b.mirrored) {
-            if let Some(sh) = reg.tracks.iter().find(|d|d.id=="shanghai_bund"){
-            let geom = TrackGeom::build(sh, reg.kit(&sh.kit));
-            self.ensure_track_baked(reg, sh, &geom, false);
-            }
-        }
-
-        if reg.vehicle(&kart.vehicle_id).bicycle() && cam.fov >= 38.0 {
+        if vehicle.bicycle() && cam.fov >= 38.0 {
             cam.tgt_y += 0.37;
             cam.dist += 0.80;
         }
@@ -3312,12 +3475,7 @@ impl Renderer3D {
 
         // Dedicated panoramic Oriental Pearl Tower + Lujiazui skyline cleanly across the Huangpu River!
         if let Some((gm, gt)) = self.showroom_skyline.as_ref().map(|g| (g.mesh, g.tris)) {
-            let pal = self
-                .baked
-                .as_ref()
-                .and_then(|b| b.palette_tex.as_ref())
-                .map(|t| t.tex)
-                .unwrap_or(white);
+            let pal = self.showroom_palette.tex;
             let sx = if frame_right { 2.0 } else { -8.0 };
             self.draw_raw(gm, gt, pal, rgb(0xFFFFFF), M4::translate(v3(sx, 0.0, 0.0)));
         }

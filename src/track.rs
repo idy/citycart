@@ -19,6 +19,9 @@ impl TrackDef {
             landmark.pos[0] = -landmark.pos[0];
             landmark.yaw_deg = -landmark.yaw_deg;
         }
+        for anchor in &mut route.searchlights {
+            anchor[0] = -anchor[0];
+        }
         for bank in &mut route.riverbanks {
             (bank[0], bank[2]) = (-bank[2], -bank[0]);
         }
@@ -102,6 +105,7 @@ pub struct TrackGeom {
     pub boost_pads: Vec<BoostPad>,
     pub coins: Vec<TrackCoin>,
     pub buildings: Vec<BuildingPlacement>,
+    pub water_zones: Vec<[f32;2]>,
 }
 
 fn catmull(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
@@ -150,6 +154,7 @@ impl TrackGeom {
                 boost_pads: Vec::new(),
                 coins: Vec::new(),
                 buildings: pinned_landmarks(def).collect(),
+                water_zones:vec![],
             };
         }
         let n = def.points.len();
@@ -277,7 +282,7 @@ impl TrackGeom {
             "beijing_axis"=>"bj_", "chongqing_8d"=>"cq_", "nyc_times"=>"ny_",
             "vegas_strip"=>"lv_", "sf_goldengate"=>"sf_", "paris_arc"=>"paris_",
             "london_bridge"=>"london_", "monaco_gp"=>"monaco_",
-            "gotham_rain"=>"gotham_", "cyber_2077"=>"cyber_", _=>"street_",
+            "gotham_rain"=>"gotham_", "cyber_2077"=>"cyber_", "cloud_bathhouse"=>"cloud_", _=>"street_",
         };
         let mut roadside_blocks:Vec<&str>=kit.blocks.iter().filter(|b|
             b.role=="roadside" && (b.id.starts_with(district) || b.id.starts_with("shared_")))
@@ -312,7 +317,8 @@ impl TrackGeom {
                 seed = seed.wrapping_add(1);
                 let h = hash_u32(seed);
                 // The bridge deck has its own railings and supports.
-                if def.bridges.iter().any(|span| (span.start..=span.end).contains(&seg.t)) {
+                if def.bridges.iter().any(|span| (span.start..=span.end).contains(&seg.t)) ||
+                    def.water_zones.iter().any(|&[lo,hi]|(lo..hi).contains(&seg.t)) {
                     continue;
                 }
                 let pit_side = local_side < 0.0 && cur_s >= pit_range.0 - 14.0 && cur_s <= pit_range.1 + 14.0;
@@ -413,6 +419,7 @@ impl TrackGeom {
             boost_pads,
             coins,
             buildings,
+            water_zones:def.water_zones.clone(),
         }
     }
 
@@ -477,6 +484,12 @@ impl TrackGeom {
         (best_i, exact, lateral)
     }
 
+    pub fn water_at(&self,s:f32)->bool {
+        if self.water_zones.is_empty(){return false;}
+        let t=s.rem_euclid(self.total_len)/self.total_len;
+        self.water_zones.iter().any(|&[a,b]|(a..b).contains(&t))
+    }
+
     pub fn in_drs_zone(&self, s: f32) -> bool {
         let s = s.rem_euclid(self.total_len);
         self.drs_ranges.iter().any(|&(a, b)| s >= a && s <= b)
@@ -485,7 +498,11 @@ impl TrackGeom {
     pub fn in_pit_lane(&self, s: f32, lateral: f32) -> bool {
         let s = s.rem_euclid(self.total_len);
         let (a, b, lat_center) = self.pit_range;
-        s >= a && s <= b && (lateral - lat_center).abs() < 4.5
+        // The service apron starts outside the racing line, including on
+        // mirrored circuits. A drift along the inside kerb is not a pit entry.
+        (a..=b).contains(&s)
+            && (lateral - lat_center).abs() <= 2.75
+            && lateral * lat_center.signum() > self.sample(s).half_width + 0.45
     }
 }
 

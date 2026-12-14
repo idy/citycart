@@ -42,6 +42,7 @@ impl Paving {
         for (i, &a) in track.segs.iter().enumerate() {
             let b = track.segs[(i + 1) % n];
             let pit = city_gp && a.s >= pit_entry && a.s < pit_exit;
+            let wet = track.water_at(a.s);
             for side in [-1.0, 1.0] {
                 let apron = (pit && side * pit_lane > 0.0).then_some(3.6 + pit_lane.abs());
                 // Stagger the drainage grates on opposite sides. The UV at the
@@ -51,6 +52,13 @@ impl Paving {
                 // At both ends of the service lane, lower the last sidewalk
                 // slab into a flush ramp. The rumble strip stays continuous.
                 let edge = |seg: TrackSeg| {
+                    if wet {
+                        // Keep the same per-segment index count. The last bands
+                        // carry the shallow sea out past both sets of rails.
+                        let inside = (seg.half_width + 0.55) * (1.0 - 2.0 * INSET);
+                        return [inside, inside + 0.75, inside + 1.48, 11., 15., 21., 29.]
+                            .map(|x| seg.pos + seg.right * (side*x));
+                    }
                     let ramp = if side * pit_lane > 0.0 && city_gp {
                         let distance = (seg.s - pit_entry).abs().min((seg.s - pit_exit).abs());
                         let distance = distance.min((seg.s + track.total_len - pit_exit).abs());
@@ -76,7 +84,7 @@ impl Paving {
                         end[lo],
                         normal,
                         [[near, v0], [far, v0], [far, v1], [near, v1]],
-                        [255; 4],
+                        if wet { [255, 255, 255, super::district::SHORE] } else { [255; 4] },
                     );
                 }
             }

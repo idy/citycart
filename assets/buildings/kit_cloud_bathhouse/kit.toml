@@ -1,0 +1,67 @@
+id = "kit_cloud_bathhouse"
+name = "Cloud Springs & Tide Railway"
+name_zh = "云汐汤泉与浅海铁路"
+palette = "palette.png"
+
+[[blocks]]
+id = "cloud_lodge"
+role = "roadside"
+glb = "cloud_lodge.glb"
+weight = 1
+footprint = [15.0, 8.0]
+
+[[blocks]]
+id = "cloud_inn"
+role = "roadside"
+glb = "cloud_inn.glb"
+weight = 1
+footprint = [16.0, 8.0]
+
+[[blocks]]
+id = "cloud_dock"
+role = "roadside"
+glb = "cloud_dock.glb"
+weight = 1
+footprint = [15.0, 8.0]
+
+[[blocks]]
+id = "cloud_house"
+role = "landmark"
+glb = "cloud_house.glb"
+weight = 1
+footprint = [69.0, 30.0]
+
+[[blocks]]
+id = "cloud_bridge"
+role = "landmark"
+glb = "cloud_bridge.glb"
+weight = 1
+footprint = [208.0, 38.0]
+
+[[blocks]]
+id = "cloud_boiler"
+role = "landmark"
+glb = "cloud_boiler.glb"
+weight = 1
+footprint = [39.0, 29.0]
+
+[[blocks]]
+id = "cloud_isle"
+role = "landmark"
+glb = "cloud_isle.glb"
+weight = 1
+footprint = [49.0, 46.0]
+
+[[blocks]]
+id = "streetlamp_tree"
+role = "prop"
+glb = "streetlamp_tree.glb"
+weight = 1
+footprint = [3.0, 1.8]
+
+[[blocks]]
+id = "cloud_light"
+role = "prop"
+glb = "cloud_light.glb"
+weight = 1
+footprint = [3.0, 1.6]

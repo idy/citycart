@@ -90,8 +90,10 @@ impl Renderer3D {
         visible.sort_unstable_by(|a,b|a.priority.total_cmp(&b.priority).then(a.id.cmp(&b.id)));
         // Reserve the single FX batch (96 skid ribbons, up to 110 two-quad
         // particles, four contact patches and exhausts) and a two-draw ghost.
-        let mut tris=if mobile {21_999usize.saturating_sub(self.last_tris+880+if ghost{1850}else{0})} else {usize::MAX};
-        let slots=if mobile {34usize.saturating_sub(self.last_draws+1+if ghost{2}else{0})} else {usize::MAX};
+        let glass = track.glass.as_ref().map_or(0, |g| g.tris);
+        let fx = 880 + super::district::MAX_QUADS * 2;
+        let mut tris=if mobile {21_999usize.saturating_sub(self.last_tris+fx+glass+if ghost{1850}else{0})} else {usize::MAX};
+        let slots=if mobile {34usize.saturating_sub(self.last_draws+1+usize::from(glass > 0)+if ghost{2}else{0})} else {usize::MAX};
         let selected=&visible[..slots.min(visible.len())];
         // Reserve room for the other silhouettes before spending extra
         // triangles on a tower's clock face or window recesses.
@@ -113,5 +115,6 @@ impl Renderer3D {
             self.draw_raw(mesh.mesh,mesh.tris,pal,rgb(0xffffff),M4::IDENTITY);
         }
         self.visible_city=visible;
+        self.draw_glass();
     }
 }

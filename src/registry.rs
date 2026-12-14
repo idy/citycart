@@ -231,6 +231,12 @@ pub struct TrackDef {
     #[serde(default)]
     pub jumps: Vec<[f32; 2]>,
     #[serde(default)]
+    pub water_zones: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub steam_zones: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub searchlights: Vec<[f32; 3]>,
+    #[serde(default)]
     pub bridges: Vec<BridgeSpan>,
     #[serde(default)]
     pub riverbanks: Vec<[f32; 4]>,
@@ -415,6 +421,17 @@ impl Registry {
                     if t.jumps.iter().any(|&[at,impulse]| t.is_lab || !(0.0..1.0).contains(&at)
                         || !(4.0..=12.0).contains(&impulse)) {
                         return Err(format!("{}: invalid jump",tt.display()));
+                    }
+                    for &[lo,hi] in t.water_zones.iter().chain(&t.steam_zones) {
+                        if t.is_lab || !(0.<=lo && lo<hi && hi<=1.) {
+                            return Err(format!("{}: invalid surface interval",tt.display()));
+                        }
+                    }
+                    if t.searchlights.len()>6 || !t.searchlights.iter().flatten().all(|v|v.is_finite()) {
+                        return Err(format!("{}: invalid searchlight anchors",tt.display()));
+                    }
+                    if !kits.iter().any(|k|k.id==t.kit) {
+                        return Err(format!("{}: no building kit {}",tt.display(),t.kit));
                     }
                     tracks.push(t);
                 }

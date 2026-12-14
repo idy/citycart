@@ -255,7 +255,7 @@ pub enum ParticleKind {
     CoinBurst,
 }
 
-mod flight;
+pub mod flight;
 #[cfg(test)]
 mod routes;
 
@@ -669,6 +669,13 @@ pub struct LicenseExamDef {
     pub target_val: u32,
 }
 
+impl LicenseExamDef {
+    // Retakes remain available, including on old saves with gaps in the exam list.
+    pub fn locked_by(&self, held: LicenseTier) -> Option<LicenseTier> {
+        self.tier.prerequisite().filter(|&required| held < required)
+    }
+}
+
 pub const LICENSE_EXAMS: [LicenseExamDef; 11] = [
     LicenseExamDef {
         id: "l3_1",
@@ -761,10 +768,10 @@ pub const LICENSE_EXAMS: [LicenseExamDef; 11] = [
     LicenseExamDef {
         id: "l1_3",
         tier: LicenseTier::L1,
-        track_id: "shanghai_bund",
+        track_id: "monaco_gp",
         mode: RaceMode::CityF1GP,
-        title: "F1 Street GP Podium",
-        title_zh: "F1 城市大奖赛登台",
+        title: "Monaco F1 Podium",
+        title_zh: "摩纳哥 F1 登台",
         goal: "Finish Top 2 in City F1 GP (w/ Pit Stop)",
         goal_zh: "完成进站换胎并在 F1 大奖赛夺得前 2 名",
         target_val: 2,
@@ -1134,7 +1141,7 @@ impl RaceSession {
         if self.effective_mode() == RaceMode::CityF1GP
             && self.f1_phase == F1Phase::GrandPrix
             && r.pit_stops_done == 0
-            && (r.lap == 2 || r.tire_wear < 0.42)
+            && (r.lap >= 2 || r.tire_wear < 0.42)
         {
             let (ps0, ps1, plat) = self.track.pit_range;
             let dist_to_pit = (ps0 - r.s).rem_euclid(self.track.total_len);
@@ -1546,7 +1553,11 @@ impl RaceSession {
                     }
                 }
                 return;
-            } else if in_pit && self.racers[idx].tire_wear < 0.88 && self.racers[idx].lap >= 1 {
+            } else if in_pit
+                && self.racers[idx].pit_stops_done == 0
+                && self.racers[idx].tire_wear < 0.88
+                && self.racers[idx].lap >= 1
+            {
                 self.racers[idx].pit_timer = 2.5;
                 if is_player {
                     self.banner = Some(("BOX BOX! PIT STOP 2.5s · 进站换胎中...".into(), 2.5));
@@ -1762,6 +1773,11 @@ impl RaceSession {
             self.update_circuit_surface(idx, inp, eff_mode);
             if !self.track_def.jumps.is_empty(){
                 let kart=&mut self.racers[idx];
+                if self.track_def.id=="london_bridge"{
+                    let axis=self.track_def.jumps[0][0]*self.track.total_len;
+                    kart.flight.bridge(kart.s-axis,self.race_time_s);
+                }
+                let was_airborne=kart.flight.airborne;
                 let event=if inp.reset{
                     kart.flight=flight::Flight::default();
                     flight::Event::None
@@ -1782,7 +1798,7 @@ impl RaceSession {
                         kart.mini_boost_power=kart.mini_boost_power.max(0.33);
                         kart.trigger_tech(Technique::LandingBoost);
                         if is_player{
-                            self.sfx_queue.push_back(SfxEvent::Land);
+                            if was_airborne {self.sfx_queue.push_back(SfxEvent::Land);}
                             self.boost_feedback(BoostFxKind::Mini);
                         }
                     }
@@ -1799,7 +1815,7 @@ impl RaceSession {
             let right = back.cross(V3::UP);
             let slip = kart.slip_angle.abs();
             let interval = if is_player { 6 } else { 13 };
-            if !kart.flight.airborne && slip > 0.12 && kart.speed > 14.0 && (self.tick as usize + idx) % interval == 0 {
+            if !kart.flight.airborne && !self.track.water_at(kart.s) && slip > 0.12 && kart.speed > 14.0 && (self.tick as usize + idx) % interval == 0 {
                 let wheel_width = kart.vehicle_def.physics.track_width * 0.45;
                 let rear_axle = kart.vehicle_def.physics.wheelbase * if bicycle { 0.5 } else { 0.46 };
                 let wake = kart.vel * 0.19 + back * 2.4;
@@ -2393,7 +2409,7 @@ impl RaceSession {
             }
         }
         out.ofo_refund_unlocked = save.earn_coins(out.coins_earned);
-        out.just_clunked = save.record_race_mileage(self.mode, out.won);
+        out.just_clunked = self.exam_id.is_none() && save.record_race_mileage(self.mode, out.won);
 
         // Save track records & PB Ghost
         let rec = save.records.entry(self.track_def.record_key()).or_default();

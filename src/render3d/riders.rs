@@ -7,18 +7,31 @@ use crate::m3::{v3, M4, V3};
 use crate::registry::DRIVER_MODELS;
 use std::f32::consts::TAU;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const POSES: usize = 48;
+const PREVIEW_SLOTS: usize = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Preview {
+    Studio,
+    Kart,
+    Bicycle,
+}
+
+struct ClosePose {
+    driver: usize,
+    view: Preview,
+    mesh: Option<EquippedRider>,
+}
 
 pub(super) struct Riders {
     pub atlas: OwnedTexture,
-    pub studio: Vec<EquippedRider>,
     pub backdrop: GpuMesh,
     seated: Vec<EquippedRider>,
     cycling: Vec<EquippedRider>,
-    close_seated: Vec<EquippedRider>,
-    close_cycling: Vec<EquippedRider>,
+    dir: PathBuf,
+    previews: Vec<ClosePose>,
     pub pedals: GpuMesh,
 }
 
@@ -53,11 +66,9 @@ impl Riders {
                 .into_iter()
                 .enumerate()
                 .map(|(idx, mut mesh)| {
-                    if matches!(suffix, "" | "_bike") {
-                        for uv in &mut mesh.texcoords {
-                            if uv[0] >= 0.0 {
-                                uv[1] *= race_height;
-                            }
+                    for uv in &mut mesh.texcoords {
+                        if uv[0] >= 0.0 {
+                            uv[1] *= race_height;
                         }
                     }
                     EquippedRider::load(mesh, suffix.starts_with("_bike"), idx)
@@ -90,24 +101,54 @@ impl Riders {
         }
         Ok(Self {
             atlas,
-            studio: upload("_studio")?,
             backdrop: backdrop.upload().ok_or("could not load portrait backdrop")?,
             seated: upload("")?,
             cycling: upload("_bike")?,
-            close_seated: upload("_close")?,
-            close_cycling: upload("_bike_close")?,
+            dir: dir.to_owned(),
+            previews: Vec::with_capacity(PREVIEW_SLOTS),
             pedals: poses.upload().ok_or("invalid crank mesh")?,
         })
     }
 
-    pub fn model(&self, id: usize, bicycle: bool, close: bool) -> &EquippedRider {
-        let poses = match (bicycle, close) {
-            (false, false) => &self.seated,
-            (true, false) => &self.cycling,
-            (false, true) => &self.close_seated,
-            (true, true) => &self.close_cycling,
+    /// Load only on a driver or camera change, before binding the frame's
+    /// VAOs. The second slot keeps X toggles between face and vehicle free.
+    pub fn prepare_preview(&mut self, id: usize, view: Preview) {
+        let driver = id % DRIVER_MODELS.len();
+        if let Some(i) = self.previews.iter().position(|p| (p.driver, p.view) == (driver, view)) {
+            self.previews.swap(0, i);
+            return;
+        }
+        let suffix = match view {
+            Preview::Studio => "_studio",
+            Preview::Kart => "_close",
+            Preview::Bicycle => "_bike_close",
         };
-        &poses[id % poses.len()]
+        let file = self.dir.join(format!("{}{suffix}.glb", DRIVER_MODELS[driver]));
+        // Keep a failed key, too. A damaged optional GLB falls back to its
+        // own race pose without retrying a file open on every frame.
+        let mesh = load_static_cpu_glb(&file)
+            .and_then(|cpu| EquippedRider::load(cpu, view == Preview::Bicycle, driver))
+            .map_err(|error| eprintln!("citycart: {}: {error}", file.display()))
+            .ok();
+        if self.previews.len() == PREVIEW_SLOTS {
+            self.previews.pop();
+        }
+        self.previews.insert(0, ClosePose { driver, view, mesh });
+    }
+
+    pub fn release_previews(&mut self) {
+        self.previews.clear();
+    }
+
+    pub fn model(&self, id: usize, bicycle: bool, close: bool) -> &EquippedRider {
+        let driver = id % DRIVER_MODELS.len();
+        if close {
+            if let Some(model) = self.previews.first().filter(|p| p.driver == driver).and_then(|p| p.mesh.as_ref()) {
+                return model;
+            }
+        }
+        let poses = if bicycle { &self.cycling } else { &self.seated };
+        &poses[driver]
     }
 
     pub fn pedal_range(&self, phase: f32) -> Range<usize> {

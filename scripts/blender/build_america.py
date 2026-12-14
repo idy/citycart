@@ -306,7 +306,16 @@ def suspension(k, far, golden):
                 # the playable envelope. Droppers end just under the verge.
                 floor = heights[0] * (1 - t) + heights[1] * t + (12 if golden else 32) * t * (1 - t)
                 tube(k, [(x, y, z), (x * 0.88, y, floor - 1.3)], 0.15, ink, 3)
-        points.append((x if not golden else x - 3, -160, 27 if golden else 19))
+        # The hill curves in opposite directions on the mirrored lap. Flare
+        # both anchorage towers out equally, beyond the wider of the two decks.
+        if golden:
+            anchor = s * 15.75
+            points.append((anchor, -156, 25.4))
+            k.box((anchor, -156, 11.8), (1.72, 2.4, 27.6), ink)
+            if not far:
+                k.box((anchor, -156, 25.22), (2.18, 3.42, 1.21), "terracotta")
+        else:
+            points.append((x, -160, 19))
         tube(k, points, 0.56, ink, 3 if far else 4)
 
 

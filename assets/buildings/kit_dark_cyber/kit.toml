@@ -1,0 +1,123 @@
+id = "kit_dark_cyber"
+name = "Ironwork & Light Rails"
+name_zh = "哥特尖塔与霓虹光轨"
+palette = "palette.png"
+
+[[blocks]]
+id = "gotham_row"
+role = "roadside"
+glb = "gotham_row.glb"
+weight = 1
+footprint = [16.0, 8.0]
+
+[[blocks]]
+id = "gotham_works"
+role = "roadside"
+glb = "gotham_works.glb"
+weight = 1
+footprint = [16.0, 8.0]
+
+[[blocks]]
+id = "gotham_abbey"
+role = "roadside"
+glb = "gotham_abbey.glb"
+weight = 1
+footprint = [16.0, 8.0]
+
+[[blocks]]
+id = "cyber_plinth"
+role = "roadside"
+glb = "cyber_plinth.glb"
+weight = 1
+footprint = [16.0, 8.0]
+
+[[blocks]]
+id = "cyber_hotel"
+role = "roadside"
+glb = "cyber_hotel.glb"
+weight = 1
+footprint = [16.0, 8.0]
+
+[[blocks]]
+id = "cyber_spine"
+role = "roadside"
+glb = "cyber_spine.glb"
+weight = 1
+footprint = [16.0, 8.0]
+
+[[blocks]]
+id = "gotham_bridge"
+role = "landmark"
+glb = "gotham_bridge.glb"
+weight = 1
+footprint = [38.0, 230.0]
+
+[[blocks]]
+id = "gotham_hall"
+role = "landmark"
+glb = "gotham_hall.glb"
+weight = 1
+footprint = [42.0, 22.0]
+
+[[blocks]]
+id = "gotham_beacon"
+role = "landmark"
+glb = "gotham_beacon.glb"
+weight = 1
+footprint = [25.0, 24.0]
+
+[[blocks]]
+id = "gotham_conduit"
+role = "landmark"
+glb = "gotham_conduit.glb"
+weight = 1
+footprint = [33.0, 129.0]
+
+[[blocks]]
+id = "cyber_array"
+role = "landmark"
+glb = "cyber_array.glb"
+weight = 1
+footprint = [58.0, 26.0]
+
+[[blocks]]
+id = "cyber_loop"
+role = "landmark"
+glb = "cyber_loop.glb"
+weight = 1
+footprint = [54.0, 54.0]
+
+[[blocks]]
+id = "cyber_portal"
+role = "landmark"
+glb = "cyber_portal.glb"
+weight = 1
+footprint = [34.0, 97.0]
+
+[[blocks]]
+id = "cyber_rail"
+role = "landmark"
+glb = "cyber_rail.glb"
+weight = 1
+footprint = [35.0, 160.0]
+
+[[blocks]]
+id = "streetlamp_tree"
+role = "prop"
+glb = "streetlamp_tree.glb"
+weight = 1
+footprint = [3.0, 1.8]
+
+[[blocks]]
+id = "gotham_vent"
+role = "prop"
+glb = "gotham_vent.glb"
+weight = 1
+footprint = [2.8, 1.5]
+
+[[blocks]]
+id = "cyber_pylon"
+role = "prop"
+glb = "cyber_pylon.glb"
+weight = 1
+footprint = [3.6, 1.4]

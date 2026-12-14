@@ -58,6 +58,11 @@ try {
   const page = await browser.newPage({ viewport: { width: 1024, height: 576 } });
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
+  // WebGL errors can leave the screen state intact without throwing in JS.
+  page.on("console", message => {
+    const text = message.text();
+    if (/WebGL:\s*(INVALID_|OUT_OF_MEMORY|CONTEXT_LOST)|CRITICAL shader compile fallback/.test(text)) errors.push(text);
+  });
   // Keep the iframe cold. Playwright evaluate() itself can grant activation
   // and accidentally make the released game's silent introduction pass.
   await page.addInitScript(() => {
@@ -84,8 +89,9 @@ try {
   if (await game.locator("html.hosted").count() !== 1) throw Error("Page did not detect hosted player");
   const audioRunning = page.waitForEvent("console", { predicate: message => message.text() === "citycart audio running after activation", timeout: 15_000 });
   await Promise.all([press("KeyO"), audioRunning]);
-  const saved = await page.evaluate(() => window.saved["io.github.idy.citycart.save.v1"]);
-  if (!saved) throw Error("Host storage did not receive save");
+  // Select toggles on release. Wait for the game tick and, in the
+  // store, the cross-frame save message before reading storage.
+  await page.waitForFunction(() => !!window.saved["io.github.idy.citycart.save.v1"], null, { timeout: 15_000 });
   await press("Space");
   await screen("Race");
   await page.waitForTimeout(600);

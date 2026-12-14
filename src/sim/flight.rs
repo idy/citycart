@@ -12,6 +12,8 @@ pub const WINDOW:f32 = 0.32;
 pub struct Flight {
     pub height:f32,
     velocity:f32,
+    pub deck:f32,
+    pub slope:f32,
     buffer:f32,
     pub window:f32,
     pub airborne:bool,
@@ -23,8 +25,21 @@ pub struct Flight {
 pub(super) enum Event {None, Takeoff, Land, Boost}
 
 impl Flight {
+    // Both the car and the GLBs follow this single timed hinge function.
+    // Keep the raised leaves stationary at the apex of each opening cycle.
+    pub fn leaf_angle(clock:f32)->f32{
+        let u=((clock*0.56).sin()*1.22+0.5).clamp(0.,1.);
+        (6.0+12.0*u*u*(3.-2.*u)).to_radians()
+    }
+    pub fn bridge(&mut self,dist:f32,clock:f32){
+        let angle=Self::leaf_angle(clock);
+        let along=(14.0-dist.abs()).max(0.);
+        self.deck=along.min(14.*angle.cos())*angle.tan();
+        self.slope=if dist>0. {-angle}else{angle};
+    }
     pub fn pitch(&self)->f32 {
         if self.airborne {(-self.velocity*0.022).clamp(-0.23,0.16)}
+        else if self.deck>0. {-self.slope}
         else if self.height>0. {-0.09}
         else {self.landing_pulse()*0.18}
     }
@@ -37,6 +52,7 @@ impl Flight {
     pub(super) fn step(&mut self, ramps:&[[f32;2]], length:f32, before:f32, now:f32,
                        speed:f32, tap:bool, assisted:bool) -> Event {
         self.window=(self.window-SIM_DT).max(0.);
+        if self.deck>0. && !self.airborne {self.height=self.deck;}
         self.compression=(self.compression-SIM_DT).max(0.);
         self.buffer=(self.buffer-SIM_DT).max(0.);
         if self.airborne && tap {self.buffer=BUFFER;}
@@ -44,8 +60,8 @@ impl Flight {
         if self.airborne {
             self.height+=SIM_DT*(self.velocity-0.5*SIM_DT*GRAVITY);
             self.velocity-=SIM_DT*GRAVITY;
-            if self.height<=0. {
-                self.height=0.;
+            if self.height<=self.deck {
+                self.height=self.deck;
                 self.velocity=0.;
                 self.airborne=false;
                 if self.eligible {
@@ -55,20 +71,35 @@ impl Flight {
                 }
             }
         } else {
-            self.height=0.;
+            self.height=self.deck;
             for &[fraction,impulse] in ramps {
                 let lip=fraction*length;
                 if before<lip && now>=lip && now-before<4. && speed>0. {
-                    self.height=LIP;
+                    self.height=LIP.max(self.deck);
                     self.airborne=true;
                     self.eligible=speed>=17.;
                     self.buffer=0.;
                     self.window=0.;
-                    self.velocity=if self.eligible {impulse*(speed/43.).clamp(0.72,1.12)} else {0.};
+                    self.velocity = if self.eligible {
+                        let mut launch = impulse * (speed / 43.).clamp(0.72, 1.12);
+                        // A chain of downhill jumps needs a clear touch-down
+                        // before the next run-up, even with stacked boosts.
+                        for &[next, _] in ramps {
+                            if next > fraction {
+                                let time = (next * length - now - RUN - 2.0) / speed;
+                                if time > 0.0 {
+                                    launch = launch.min((GRAVITY * time * 0.5 - self.height / time).max(0.0));
+                                }
+                            }
+                        }
+                        launch
+                    } else {
+                        0.0
+                    };
                     return if self.eligible {Event::Takeoff} else {Event::None};
                 }
                 let remaining=lip-now;
-                if (0.0..RUN).contains(&remaining) {
+                if self.deck<=0. && (0.0..RUN).contains(&remaining) {
                     self.height=LIP*(1.-remaining/RUN);
                 }
             }
@@ -113,5 +144,38 @@ mod tests {
         assert_eq!(jump(&mut f,9.,true),Event::None);
         for _ in 0..60 {assert_eq!(f.step(&[],1000.,501.,501.2,9.,true,true),Event::None);}
         assert_eq!(f.height,0.);
+    }
+
+    #[test]
+    fn stacked_boosts_leave_room_for_every_landing_on_the_three_crest_descent() {
+        let ramps = [[0.743, 7.7], [0.782, 8.1], [0.822, 8.7]];
+        for speed in [43.0, 105.0, 132.0] {
+            let mut flight = Flight::default();
+            let mut distance = 0.735 * 2240.0;
+            let mut launches = 0;
+            let mut landings = 0;
+            while distance < 0.9 * 2240.0 {
+                let next = distance + speed * SIM_DT;
+                match flight.step(&ramps, 2240.0, distance, next, speed, false, false) {
+                    Event::Takeoff => {
+                        assert_eq!(launches, landings);
+                        // The ordinary approach speed and final jump keep their full arc.
+                        if speed == 43.0 || launches == 2 {
+                            assert_eq!(flight.velocity, ramps[launches][1] * (speed / 43.).min(1.12));
+                        }
+                        launches += 1;
+                    }
+                    Event::Land => {
+                        landings += 1;
+                        if landings < ramps.len() {
+                            assert!(next < ramps[landings][0] * 2240.0 - RUN);
+                        }
+                    }
+                    _ => {}
+                }
+                distance = next;
+            }
+            assert_eq!((launches, landings), (3, 3));
+        }
     }
 }

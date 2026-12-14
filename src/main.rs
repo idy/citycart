@@ -165,7 +165,8 @@ fn setup_capture_scene(app: &mut App, scene: &str, track_id: &str) -> u32 {
             app.screen=Screen::Modes;
             app.cup_sel=std::env::var("CITYCART_CUP").ok()
                 .and_then(|id|app.reg.cups.iter().position(|c|c.id==id)).unwrap_or(0);
-            return 1;
+            // rayui queues newly encountered circuit names for the next frame.
+            return 6;
         }
         "fly"|"landing"=>{
             app.start_race(RaceMode::TimeAttack,track_id,None,None);
@@ -188,14 +189,14 @@ fn setup_capture_scene(app: &mut App, scene: &str, track_id: &str) -> u32 {
                 if sim.player().flight.airborne {input.throttle=false;}
                 if sim.player().flight.window>0. {input.throttle=true;}
                 sim.step(input,&app.reg);
-                if scene=="fly" && sim.player().flight.airborne && sim.player().flight.pitch()>0. {return 1;}
+                if scene=="fly" && sim.player().flight.airborne && sim.player().flight.pitch()>0. {return 4;}
                 if scene=="landing" && matches!(sim.player().last_tech,Some((Technique::LandingBoost,_))) {return 4;}
             }
             panic!("jump not traversed at {lip}");
         }
         "survey" | "point" => {
             app.start_race(RaceMode::TimeAttack, track_id, None, None);
-            return if scene=="point"{1}else{bench::VIEWS};
+            return if scene=="point"{4}else{bench::VIEWS};
         }
         "grid" => {
             app.start_race(RaceMode::StreetRace, track_id, None, None);
@@ -448,6 +449,7 @@ fn main() {
         flags |= F::FLAG_WINDOW_HIDDEN as u32;
     }
 
+    #[cfg(not(target_os = "emscripten"))]
     let asked = env_size("CITYCART_WINDOW");
     #[cfg(not(target_os = "emscripten"))]
     let (win_w, win_h) = if KMS { (0, 0) } else { asked.unwrap_or((1024, 768)) };
@@ -477,11 +479,21 @@ fn main() {
             eprintln!("citycart: failed to initialize graphics window");
             std::process::exit(1);
         }
+        // raylib 6 restores its unused normal attribute to -1 after creating
+        // the default batch. Repeat its setup for our extra VAOs so WebGL
+        // never receives an invalid attribute index during initialization.
+        let locations = ffi::rlGetShaderLocsDefault();
+        let normal = ffi::ShaderLocationIndex::SHADER_LOC_VERTEX_NORMAL as usize;
+        let previous = (!locations.is_null())
+            .then(|| locations.add(normal).replace(ffi::RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL as i32));
         let mut batch = Box::new(if KMS {
             ffi::rlLoadRenderBatch(24, 4096)
         } else {
             ffi::rlLoadRenderBatch(32, 2048)
         });
+        if let Some(index) = previous {
+            locations.add(normal).write(index);
+        }
         ffi::rlSetRenderBatchActive(batch.as_mut());
         ffi::SetExitKey(0);
         ffi::SetTargetFPS(if profile_frames.is_some() { 0 } else { 60 });

@@ -213,28 +213,144 @@ pub struct App {
     place_pop_t: f32,
     prev_lap: u32,
 
-    /// Each track's outline in -1..1, for the mode screen's track card.
-    track_previews: Vec<Vec<(f32, f32)>>,
+    /// Shared route silhouettes for the mode card and the live HUD.
+    track_previews: Vec<Option<RouteMap>>,
 
     // Active race
     pub sim: Option<RaceSession>,
 }
 
-fn outline_points(g: &TrackGeom) -> Vec<(f32, f32)> {
-    if g.arena.is_some() {
-        return Vec::new();
+/// Shared CPU-rasterised route for the modes card and the in-race minimap.
+/// One 192² RGBA texture per circuit, uploaded once, no intermediate FBO.
+/// Players, ghosts and animated markers remain live on top of the map.
+struct RouteMap {
+    center: (f32, f32),
+    half: f32,
+    points: Vec<(f32, f32)>,
+    texture: crate::glb::OwnedTexture,
+}
+
+impl RouteMap {
+    const SIZE: usize = 192;
+    const R: f32 = 86.;
+
+    fn new(track: &TrackGeom) -> Option<Self> {
+        if track.arena.is_some() || track.segs.is_empty() {
+            return None;
+        }
+        let (mut lo_x, mut hi_x, mut lo_z, mut hi_z) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for seg in &track.segs {
+            lo_x = lo_x.min(seg.pos.x);
+            hi_x = hi_x.max(seg.pos.x);
+            lo_z = lo_z.min(seg.pos.z);
+            hi_z = hi_z.max(seg.pos.z);
+        }
+        let half = ((hi_x - lo_x).max(hi_z - lo_z) * 0.5).max(1.);
+        let center = ((lo_x + hi_x) * 0.5, (lo_z + hi_z) * 0.5);
+        let points: Vec<_> = track
+            .segs
+            .iter()
+            .step_by(2)
+            .map(|p| ((p.pos.x - center.0) / half, (p.pos.z - center.1) / half))
+            .collect();
+        let mut pixels = Self::raster(&points);
+        let texture = unsafe {
+            let image = ffi::Image {
+                data: pixels.as_mut_ptr().cast(),
+                width: Self::SIZE as i32,
+                height: Self::SIZE as i32,
+                format: ffi::PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 as i32,
+                mipmaps: 1,
+            };
+            let tex = ffi::LoadTextureFromImage(image);
+            if tex.id != 0 {
+                ffi::SetTextureFilter(tex, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32);
+            }
+            crate::glb::OwnedTexture { tex }
+        };
+        Some(Self {
+            center,
+            half,
+            points,
+            texture,
+        })
     }
-    let pts: Vec<(f32, f32)> = g.segs.iter().step_by(3).map(|s| (s.pos.x, s.pos.z)).collect();
-    let (mut x0, mut x1, mut z0, mut z1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-    for &(x, z) in &pts {
-        x0 = x0.min(x);
-        x1 = x1.max(x);
-        z0 = z0.min(z);
-        z1 = z1.max(z);
+
+    fn raster(points: &[(f32, f32)]) -> Vec<[u8; 4]> {
+        // Rasterise only the bounding strips, keeping the nearest distance so
+        // crossings and the final join do not darken twice.
+        let mut depth = vec![f32::MAX; Self::SIZE * Self::SIZE];
+        let mid = Self::SIZE as f32 * 0.5;
+        let pos = |p: (f32, f32)| (mid + Self::R * p.0, mid + Self::R * p.1);
+        for i in 0..points.len() {
+            let (x, y) = pos(points[i]);
+            let (x2, y2) = pos(points[(i + 1) % points.len()]);
+            let (dx, dy) = (x2 - x, y2 - y);
+            let inv = 1.0 / (dx * dx + dy * dy).max(1.0e-8);
+            for py in (y.min(y2) - 10.) as usize..((y.max(y2) + 11.) as usize).min(Self::SIZE) {
+                for px in (x.min(x2) - 10.) as usize..((x.max(x2) + 11.) as usize).min(Self::SIZE) {
+                    let (a, b) = (px as f32 + 0.5 - x, py as f32 + 0.5 - y);
+                    let t = ((a * dx + b * dy) * inv).clamp(0., 1.);
+                    let (u, v) = (a - t * dx, b - t * dy);
+                    let d = &mut depth[py * Self::SIZE + px];
+                    *d = d.min(u * u + v * v);
+                }
+            }
+        }
+        depth
+            .into_iter()
+            .map(|d| {
+                let distance = d.sqrt();
+                let col = ui::mix(ui::INK, rgb(0xE5E7EB), (4.2 - distance).clamp(0., 1.));
+                [col.r, col.g, col.b, (255. * (7.7 - distance).clamp(0., 1.)) as u8]
+            })
+            .collect()
     }
-    let half = ((x1 - x0).max(z1 - z0) * 0.5).max(1.0);
-    let (cx, cz) = ((x0 + x1) * 0.5, (z0 + z1) * 0.5);
-    pts.iter().map(|&(x, z)| ((x - cx) / half, (z - cz) / half)).collect()
+
+    fn draw(&self, cx: f32, cy: f32, rx: f32, ry: f32, mirror: bool) {
+        let size = Self::SIZE as f32;
+        let (w, h) = (rx * size / Self::R, ry * size / Self::R);
+        if self.texture.tex.id == 0 {
+            let pt = |(x, y)| Vector2 {
+                x: cx + x * if mirror { -rx } else { rx },
+                y: cy + y * ry,
+            };
+            for (k, c) in [(14.4, ui::INK), (7.4, rgb(0xE5E7EB))] {
+                let step = self.points.len().div_ceil(64);
+                for i in (0..self.points.len()).step_by(step) {
+                    unsafe {
+                        ffi::DrawLineEx(
+                            pt(self.points[i]),
+                            pt(self.points[if i + step < self.points.len() { i + step } else { 0 }]),
+                            k * ry / Self::R,
+                            c,
+                        );
+                    }
+                }
+            }
+            return;
+        }
+        unsafe {
+            ffi::DrawTexturePro(
+                self.texture.tex,
+                ffi::Rectangle {
+                    x: 0.,
+                    y: 0.,
+                    width: if mirror { -size } else { size },
+                    height: size,
+                },
+                ffi::Rectangle {
+                    x: cx - w * 0.5,
+                    y: cy - h * 0.5,
+                    width: w,
+                    height: h,
+                },
+                Vector2 { x: 0., y: 0. },
+                0.,
+                pal::WHITE,
+            );
+        }
+    }
 }
 
 fn fmt_coins(n: u32) -> String {
@@ -308,7 +424,7 @@ impl App {
         let track_previews = reg
             .tracks
             .iter()
-            .map(|d| outline_points(&TrackGeom::build(d, reg.kit(&d.kit))))
+            .map(|d| RouteMap::new(&TrackGeom::build(d, reg.kit(&d.kit))))
             .collect();
         let track_sel = reg.tracks.iter().position(|t| t.id == "shanghai_bund").unwrap_or(0);
         Self {
@@ -969,8 +1085,13 @@ impl App {
             return;
         }
         if c.pressed(Button::A) || c.pressed(Button::Start) {
-            self.audio.ui(Ui::Ok);
             let ex = &LICENSE_EXAMS[self.license_sel];
+            if let Some(required) = ex.locked_by(self.save.license) {
+                self.audio.ui(Ui::Back);
+                self.notify(crate::cups::Block::License(required).label(self.zh()));
+                return;
+            }
+            self.audio.ui(Ui::Ok);
             self.go_race(ex.mode, ex.track_id, Some(ex.id), None);
         }
     }
@@ -1872,29 +1993,21 @@ impl App {
                 );
                 return;
             }
-            if let Some(pts) = self.track_previews.get(ti) {
+            if let Some(Some(course)) = self.track_previews.get(ti) {
+                let pts = &course.points;
                 let r = (bw.min(bh) * 0.5 - 12.0).max(10.0);
                 let (cx, cy) = (bx + bw * 0.5, by + bh * 0.5);
                 let map = |p: (f32, f32)| Vector2 {
                     x: cx + p.0 * r * if mirror { -1.25 } else { 1.25 },
                     y: cy + p.1 * r,
                 };
+                course.draw(cx, cy, r * 1.25, r, mirror);
                 unsafe {
-                    for k in 0..pts.len() {
-                        let a = map(pts[k]);
-                        let b = map(pts[(k + 1) % pts.len()]);
-                        ffi::DrawLineEx(a, b, 9.0, ui::INK);
-                    }
-                    for k in 0..pts.len() {
-                        let a = map(pts[k]);
-                        let b = map(pts[(k + 1) % pts.len()]);
-                        ffi::DrawLineEx(a, b, 5.0, rgb(0xE5E7EB));
-                    }
                     let n = pts.len().max(1);
                     let lap = (self.time_s * 0.12).fract();
                     let dot = map(pts[((lap * n as f32) as usize).min(n - 1)]);
-                    ffi::DrawCircleV(dot, 6.0, ui::INK);
-                    ffi::DrawCircleV(dot, 4.5, pal::GOLD);
+                    ui::disc(dot, 6.0, ui::INK);
+                    ui::disc(dot, 4.5, pal::GOLD);
                     let start = map(pts[0]);
                     ffi::DrawRectangleRec(
                         ffi::Rectangle {
@@ -2998,6 +3111,7 @@ impl App {
             }
             let ex = &LICENSE_EXAMS[idx];
             let passed = self.save.passed_exams.contains(ex.id);
+            let locked = ex.locked_by(self.save.license);
             let sel = idx == self.license_sel;
             let y = 112.0 + vi as f32 * 52.0;
             self.slide_in(0.1 + vi as f32 * 0.04, -560.0, 0.0, || {
@@ -3010,7 +3124,13 @@ impl App {
                     Plate::new(fill).focus(self.focus(sel)),
                     self.time_s,
                 );
-                let col = if passed { pal::EMERALD } else { pal::AMBER };
+                let col = if passed {
+                    pal::EMERALD
+                } else if locked.is_some() {
+                    pal::MUTED
+                } else {
+                    pal::AMBER
+                };
                 unsafe {
                     ffi::DrawCircleV(
                         Vector2 {
@@ -3059,6 +3179,13 @@ impl App {
                 );
                 if passed {
                     stamp(px + pw - 40.0, py + ph * 0.5, 17.0, -14.0, zh, 1.0);
+                } else if let Some(required) = locked {
+                    let label = if zh {
+                        format!("需 {} 驾照", required.code())
+                    } else {
+                        format!("Needs {}", required.code())
+                    };
+                    ui::text(&label, px + pw - 16.0, py + 15.0, 11.5, pal::CORAL, true, Align::Right);
                 } else if sel {
                     let kw = ui::key_cap("A", px + pw - 74.0, py + ph * 0.5, 1.0);
                     ui::text(
@@ -3087,8 +3214,14 @@ impl App {
             );
         }
 
+        let action = match (LICENSE_EXAMS[self.license_sel].locked_by(self.save.license), zh) {
+            (Some(_), true) => "未解锁",
+            (Some(_), false) => "Locked",
+            (None, true) => "开始考试",
+            (None, false) => "Take exam",
+        };
         ui::hint_bar(&[
-            (c.label(Button::A), if zh { "开始考试" } else { "Take exam" }),
+            (c.label(Button::A), action),
             (c.label(Button::B), if zh { "返回" } else { "Back" }),
         ]);
     }
@@ -3927,51 +4060,31 @@ impl App {
         let (mx, my, mw, mh) = (520.0, 10.0, 106.0, 98.0);
         ui::race_card(mx, my, mw, mh);
 
-        let mut min_x = f32::MAX;
-        let mut max_x = f32::MIN;
-        let mut min_z = f32::MAX;
-        let mut max_z = f32::MIN;
-        for seg in sim.track.segs.iter().step_by(4) {
-            min_x = min_x.min(seg.pos.x);
-            max_x = max_x.max(seg.pos.x);
-            min_z = min_z.min(seg.pos.z);
-            max_z = max_z.max(seg.pos.z);
-        }
-        let span = (max_x - min_x).max(max_z - min_z).max(10.0);
-        let pad = 14.0;
-        let sc = (mh - pad * 2.0) / span;
-        let ox = mx + mw * 0.5 - (min_x + max_x) * 0.5 * sc;
-        let oy = my + mh * 0.5 - (min_z + max_z) * 0.5 * sc;
-        let map_pt = |x: f32, z: f32| Vector2 {
-            x: ox + x * sc,
-            y: oy + z * sc,
+        let Some(index) = self.reg.tracks.iter().position(|t| t.id == sim.track_def.id) else {
+            return;
         };
-        let step = 4usize;
-        let n = sim.track.segs.len();
-        unsafe {
-            for (thick, col) in [(6.0, ui::INK), (3.0, rgb(0xE5E7EB))] {
-                let mut i = 0;
-                while i < n {
-                    let a = sim.track.segs[i].pos;
-                    let b = sim.track.segs[(i + step) % n].pos;
-                    ffi::DrawLineEx(map_pt(a.x, a.z), map_pt(b.x, b.z), thick, col);
-                    i += step;
-                }
-            }
-            for r in sim.racers.iter().rev() {
-                if r.eliminated {
-                    continue;
-                }
-                let pt = map_pt(r.pos.x, r.pos.z);
-                let col = match r.style {
-                    AiStyle::Player => pal::GOLD,
-                    AiStyle::Ghost => pal::CYAN,
-                    _ => pal::CORAL,
-                };
-                let rad = if r.id == 0 { 4.6 } else { 3.4 };
-                ffi::DrawCircleV(pt, rad + 1.5, ui::INK);
-                ffi::DrawCircleV(pt, rad, col);
-            }
+        let Some(route) = &self.track_previews[index] else {
+            return;
+        };
+        let mirror = sim.track_def.mirrored;
+        let (cx, cy) = (mx + mw * 0.5, my + mh * 0.5);
+        let radius = mh * 0.5 - 14.;
+        route.draw(cx, cy, radius, radius, mirror);
+        let centre_x = if mirror { -route.center.0 } else { route.center.0 };
+        let scale = radius / route.half;
+        for r in sim.racers.iter().rev().filter(|r| !r.eliminated) {
+            let pt = Vector2 {
+                x: cx + (r.pos.x - centre_x) * scale,
+                y: cy + (r.pos.z - route.center.1) * scale,
+            };
+            let col = match r.style {
+                AiStyle::Player => pal::GOLD,
+                AiStyle::Ghost => pal::CYAN,
+                _ => pal::CORAL,
+            };
+            let rad = if r.id == 0 { 4.6 } else { 3.4 };
+            ui::disc(pt, rad + 1.5, ui::INK);
+            ui::disc(pt, rad, col);
         }
     }
 
@@ -4799,5 +4912,19 @@ mod tests {
             }
         }
         assert!(found > 10, "turn signs should appear along the Bund ({found}/40)");
+    }
+}
+
+#[cfg(test)]
+mod route_map_tests {
+    use super::*;
+
+    #[test]
+    fn cached_outline_closes_the_loop_and_keeps_the_middle_transparent() {
+        let image = RouteMap::raster(&[(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]);
+        let center = image.len() / 2 + RouteMap::SIZE / 2;
+        assert_eq!(image[center - RouteMap::R as usize / 2], [229, 231, 235, 255]);
+        assert_eq!(image[center][3], 0);
+        assert_eq!(image[0][3], 0);
     }
 }
