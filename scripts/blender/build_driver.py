@@ -534,7 +534,7 @@ class Racer:
         bake(self)
         L.join(self.name, self.parts)
         tris = L.tri_count()
-        limit = 340 if self.small else 11000 if self.studio else 10000 if self.close else 1800
+        limit = 340 if self.small else 15000 if self.studio else 14000 if self.close else 1800
         if tris > limit:
             raise ValueError(f"{path}: {tris} triangles exceed budget of {limit}")
         size = L.export_glb(path)

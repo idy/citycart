@@ -168,7 +168,7 @@ if not atlas.is_file() or atlas.read_bytes()[:24] != b"\x89PNG\r\n\x1a\n\0\0\0\r
 # The studio bust shares its head with both riding poses.
 for driver in ("blaze", "sprout", "aya", "rin"):
     for pose in ("", "_bike", "_studio"):
-        levels = (("", 11000),) if pose == "_studio" else (("", 1800), ("_ai", 340), ("_close", 10000))
+        levels = (("", 15000),) if pose == "_studio" else (("", 1800), ("_ai", 340), ("_close", 14000))
         for lod, limit in levels:
             path = veh_dir / "common" / f"{driver}{pose}{lod}.glb"
             if not path.is_file():
