@@ -1,7 +1,7 @@
 """Transfer the reference sheet's local colours to shaped Blender surfaces.
 
-The sheet is build input only. The GLBs use vertex colours, including under
-the hairline and around the eyes, so the light follows the mesh at any yaw.
+Visible facial details use a shared UV atlas. The remaining geometry has
+per-corner colours to keep every pose in a single draw call.
 """
 
 from functools import lru_cache
@@ -26,7 +26,7 @@ MARKS = {
 
 @lru_cache(maxsize=1)
 def reference():
-    image = bpy.data.images.load(str(Path(__file__).parent / "reference" / "racers.png"))
+    image = bpy.data.images.load(str(Path(L.ASSETS) / "vehicles" / "common" / "racers.png"))
     w, h = image.size
     assert (w, h) == (1672, 941)
     pixels = np.empty(w * h * 4, dtype=np.float32)
@@ -42,63 +42,45 @@ def sample(x, y, r=2):
 def tint(r, key, obj, pos, color):
     x, y, z = pos - r.h
     left, right, cheek, hi, lo = MARKS[r.name]
-    if obj.startswith("Jaw and bridge"):
-        if y > -0.06:
-            return color
-        # Diffuse flush on the cheeks, warm occlusion under the fringe,
-        # and a tiny light on the crest of the sculpted nose.
-        u = abs(x)
-        blush = exp(-(((u - 0.182) / 0.083) ** 2) - ((z + 0.119) / 0.052) ** 2)
-        color = color.lerp(sample(*cheek, 5), 0.68 * blush)
-        color = color.lerp(Vector((1, 0.18, 0.15)), 0.17 * blush)
-        shadow = exp(-(((z - 0.136) / 0.061) ** 2)) * 0.30 + 0.15 * exp(
-            -(((u - 0.137) / 0.066) ** 2) - ((z - 0.026) / 0.032) ** 2
-        )
-        color = color.lerp(Vector((0.64, 0.16, 0.07)), shadow)
-        sparkle = exp(-((u / 0.015) ** 2) - ((z + 0.103) / 0.011) ** 2)
-        return color.lerp(Vector((1, 0.97, 0.96)), sparkle * 0.75)
-    if obj.startswith("Lid and iris") and r.close:
-        # Sample the painted irises in local eye coordinates. Sclera,
-        # eyeliner and glints are independent curved surfaces.
-        if key in (
-            "midnight",
-            "pine",
-            "aubergine",
-            "umber",
-            "ocean",
-            "emerald",
-            "iris",
-            "amber",
-            "turquoise",
-            "orchid",
-            "gold",
-            "blue",
-            "pupil",
-        ):
-            cx, cy = left if x < 0 else right
-            dx = (abs(x) - 0.139) * (-1 if x < 0 else 1)
-            dz = z + 0.04
-            px = round(cx + dx * 334)
-            py = round(cy - dz * 344)
-            painted = sample(px, py, 1)
-            if key == "pupil":
-                # Reflected stars have separate geometry. Keep the deep pupil
-                # clear of bright highlights sampled near the lid.
-                return color.lerp(painted, 0.035)
-            value = color.lerp(painted, 0.34)
-            if dz > 0:
-                value *= 0.63
-            return value
-        if key in ("lid", "ink") and z < -0.055:
-            color = color.lerp(Vector((0.77, 0.27, 0.22)), min(0.84, (-z - 0.056) / 0.046))
     if key in (r.hair, r.light, r.spark, r.shadow) and z > -0.32:
         light = max(0, min(1, (z + 0.18) * 1.9))
         hair = sample(*lo, 5).lerp(sample(*hi, 5), light)
         crest = exp(-(((z - 0.225 - 0.048 * x) / 0.046) ** 2))
-        color = color.lerp(hair, 0.21)
+        color = color.lerp(hair, 0.36)
         color = color.lerp(Vector((1, 0.95, 0.87)), 0.052 * crest)
         color *= 0.70 + 0.35 * light
     return color
+
+
+@lru_cache(maxsize=None)
+def edge_uv(u, v):
+    # Pull hair tips just inside their diffuse islands. Trilinear filtering
+    # otherwise picks up pale sky on the sides of narrow, curling strands.
+    x, y = round(u * 1672), round((1 - v) * 941)
+
+    def margin(x, y):
+        if x < 1 or x >= 1671 or y < 1 or y >= 940:
+            return False
+        red, green, blue = reference()[y, x, :]
+        return not (blue > 0.59 and green > 0.49 and blue - red > 0.05 and red > 0.41 and blue - green > 0.025)
+
+    if margin(x, y):
+        return (u, v)
+    for radius in range(1, 27):
+        for a, b in [
+            (radius, 0),
+            (-radius, 0),
+            (0, radius),
+            (0, -radius),
+            (radius, radius),
+            (-radius, -radius),
+            (radius, -radius),
+            (-radius, radius),
+        ]:
+            px, py = x + a, y + b
+            if all(margin(px + i, py + j) for i, j in [(-2, 0), (2, 0), (0, -2), (0, 2)]):
+                return (px / 1672, 1 - py / 941)
+    return (u, v)
 
 
 def bake(r):
@@ -111,6 +93,10 @@ def bake(r):
     paint.node_tree.links.new(attrib.outputs["Color"], nodes["Principled BSDF"].inputs["Base Color"])
     for obj in r.parts:
         mesh = obj.data
+        if not r.small and not mesh.uv_layers:
+            uv = mesh.uv_layers.new(name="UVMap")
+            for loop in uv.data:
+                loop.uv = (-1.0, -1.0)
         shades = [
             (m.name, Vector(m.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value[:3]))
             for m in mesh.materials
@@ -120,7 +106,26 @@ def bake(r):
             key, color = shades[poly.material_index]
             for i in poly.loop_indices:
                 co = mesh.vertices[mesh.loops[i].vertex_index].co
-                rgb = tint(r, key, obj.name, co, color.copy())
+                textured = not r.small and mesh.uv_layers.active.data[i].uv.x >= 0
+                if textured:
+                    if obj.name.startswith(("Swept hair", "Fringe roots", "Lock underside")) and key not in (
+                        "aqua",
+                        "lilac",
+                        "pearl",
+                        "gold",
+                    ):
+                        uv = mesh.uv_layers.active.data[i]
+                        uv.uv = edge_uv(*uv.uv)
+                    value = (
+                        0.72
+                        if obj.name.startswith("Lock underside")
+                        else 0.86
+                        if obj.name.startswith("Nape")
+                        else 1
+                    )
+                    rgb = (value,) * 3
+                else:
+                    rgb = tint(r, key, obj.name, co, color.copy())
                 layer.data[i].color = (*rgb, 1)
         mesh.materials.clear()
         mesh.materials.append(paint)

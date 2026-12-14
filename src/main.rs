@@ -97,11 +97,12 @@ fn run_check_install() {
         assert!(p_lite.is_file(), "missing {}", p_lite.display());
     }
     for name in registry::DRIVER_MODELS {
-        for suffix in ["", "_bike", "_ai", "_bike_ai", "_close", "_bike_close"] {
+        for suffix in ["", "_bike", "_ai", "_bike_ai", "_close", "_bike_close", "_studio"] {
             let path = reg.root.join("vehicles/common").join(format!("{name}{suffix}.glb"));
             assert!(path.is_file(), "missing {}", path.display());
         }
     }
+    assert!(reg.root.join("vehicles/common/racers.png").is_file(), "missing driver atlas");
     let save = SaveData::fresh(&reg);
     let mut sim = RaceSession::new(&reg, &save, RaceMode::TimeAttack, "shanghai_bund", None, None);
     sim.countdown_t = 0.0;

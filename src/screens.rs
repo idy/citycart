@@ -1231,26 +1231,25 @@ impl App {
                 return;
             }
             Screen::Title => ShowCam::LOBBY,
+            Screen::Garage if choosing_driver && self.driver_closeup => {
+                // The portrait studio uses the same eye line for every rider.
+                // A narrow field of view keeps the nose and jaw true to the model.
+                ShowCam {
+                    x: 0.37,
+                    y: 1.095,
+                    tgt_y: 1.095,
+                    dist: 5.9,
+                    fov: 14.0,
+                }
+            }
             Screen::Garage if choosing_driver => {
                 let bike = self.reg.vehicle(&self.save.active_kart().vehicle_id).bicycle();
-                if self.driver_closeup {
-                    // The saddle is higher than the bucket seat. Aim just over the
-                    // eyes to leave clearance for hair and headbands below the tabs.
-                    ShowCam {
-                        x: if bike { 0.30 } else { 0.265 },
-                        y: if bike { 2.12 } else { 1.72 },
-                        tgt_y: if bike { 1.67 } else { 1.11 },
-                        dist: if bike { 3.25 } else { 3.15 },
-                        fov: 23.0,
-                    }
-                } else {
-                    ShowCam {
-                        x: 0.74,
-                        y: 1.75,
-                        tgt_y: if bike { 1.04 } else { 0.79 },
-                        dist: 4.97,
-                        fov: 34.0,
-                    }
+                ShowCam {
+                    x: 0.74,
+                    y: 1.75,
+                    tgt_y: if bike { 1.04 } else { 0.79 },
+                    dist: 4.97,
+                    fov: 34.0,
                 }
             }
             Screen::Garage => ShowCam::GARAGE,
@@ -1271,11 +1270,11 @@ impl App {
         } else {
             self.save.driver_index
         };
-        // The portrait arc keeps both eyes visible throughout the turn.
+        // Face the offset camera directly and sway only a few degrees.
         let yaw = if !choosing_driver {
             self.orbit_yaw
         } else if self.driver_closeup {
-            0.20 + self.orbit_yaw.sin() * 0.26
+            cam.x.atan2(cam.dist) + self.orbit_yaw.sin() * 0.08
         } else {
             0.45 + self.orbit_yaw.sin() * 0.69
         };

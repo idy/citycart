@@ -42,6 +42,19 @@ def import_glb(path):
     before = set(bpy.data.objects)
     bpy.ops.import_scene.gltf(filepath=path)
     new = [o for o in bpy.data.objects if o not in before]
+    # Runtime GLBs share a single atlas stored next to the meshes.
+    sheet = os.path.join(os.path.dirname(path), "racers.png")
+    if os.path.isfile(sheet):
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from build_face_studio import material
+        atlas = bpy.data.images.load(os.path.abspath(sheet), check_existing=True)
+        for obj in new:
+            if obj.type == "MESH" and obj.data.uv_layers and obj.data.color_attributes:
+                shader = material("RacerStudio", atlas, obj.data.uv_layers[0].name)
+                next(n for n in shader.node_tree.nodes if n.type == "VERTEX_COLOR").layer_name = obj.data.color_attributes[0].name
+                obj.data.materials.clear()
+                obj.data.materials.append(shader)
     tops = [o for o in new if o.parent is None]
     holder = bpy.data.objects.new(os.path.basename(path), None)
     sc.collection.objects.link(holder)
@@ -163,9 +176,10 @@ if args.mode == "vehicle":
             layout = tomllib.load(vehicle).get("layout", "kart")
     if args.driver and layout != "enclosed":
         driver = args.driver
-        if layout == "bicycle" and not driver.endswith(("_bike.glb", "_bike_ai.glb")):
+        if layout == "bicycle" and not driver.endswith(("_bike.glb", "_bike_ai.glb", "_bike_close.glb")):
             name, ext = os.path.splitext(driver)
-            driver = (name[:-3] + "_bike_ai" if name.endswith("_ai") else name + "_bike") + ext
+            lod = next((s for s in ("_ai", "_close") if name.endswith(s)), "")
+            driver = name.removesuffix(lod) + "_bike" + lod + ext
         h, o2 = import_glb(driver)
         h.location = sockets["socket_driver"]
         allobjs += o2

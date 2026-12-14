@@ -160,10 +160,16 @@ for toml_path in sorted(veh_dir.glob("*/vehicle.toml")):
 if v_count < 2:
     fail(f"expected at least 2 seed vehicles, found {v_count}")
 
-# Each pose has separate racing, rival and showroom detail levels.
+# A single front-view painting supplies the UVs for all drivers.
+atlas = veh_dir / "common" / "racers.png"
+if not atlas.is_file() or atlas.read_bytes()[:24] != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 1672, 941):
+    fail("racers.png must be the 1672x941 artwork used to register the faces")
+
+# The studio bust shares its head with both riding poses.
 for driver in ("blaze", "sprout", "aya", "rin"):
-    for pose in ("", "_bike"):
-        for lod, limit in (("", 1800), ("_ai", 340), ("_close", 9800)):
+    for pose in ("", "_bike", "_studio"):
+        levels = (("", 11000),) if pose == "_studio" else (("", 1800), ("_ai", 340), ("_close", 10000))
+        for lod, limit in levels:
             path = veh_dir / "common" / f"{driver}{pose}{lod}.glb"
             if not path.is_file():
                 fail(f"missing {path.relative_to(ROOT)}")
@@ -174,6 +180,8 @@ for driver in ("blaze", "sprout", "aya", "rin"):
                 for part in mesh["primitives"]:
                     if "COLOR_0" not in part["attributes"]:
                         fail(f"{path.name} lost the baked racer colors")
+                    if lod != "_ai" and "TEXCOORD_0" not in part["attributes"]:
+                        fail(f"{path.name} lacks the racer UVs")
             if not 0 < count <= limit:
                 fail(f"{path.name} has {count} triangles (limit {limit})")
 

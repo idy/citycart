@@ -2,7 +2,7 @@
 //! cranks, with the knees solved in the longitudinal plane of each leg.
 
 use super::{push_box, CpuMesh, GpuMesh};
-use crate::glb::load_static_cpu_glb;
+use crate::glb::{load_static_cpu_glb, load_texture_file, OwnedTexture};
 use crate::m3::{v3, M4, V3};
 use crate::registry::DRIVER_MODELS;
 use std::f32::consts::TAU;
@@ -12,6 +12,9 @@ use std::path::Path;
 const POSES: usize = 48;
 
 pub(super) struct Riders {
+    pub atlas: OwnedTexture,
+    pub studio: Vec<GpuMesh>,
+    pub backdrop: GpuMesh,
     seated: Vec<GpuMesh>,
     cycling: Vec<GpuMesh>,
     close_seated: Vec<GpuMesh>,
@@ -53,7 +56,28 @@ impl Riders {
         for i in 0..POSES {
             pedaling_pose(&mut poses, TAU * i as f32 / POSES as f32, false);
         }
+        let mut backdrop = CpuMesh::default();
+        for (low, high, from, to) in [
+            (-4.0, 0.82, [129, 157, 199, 255], [186, 211, 237, 255]),
+            (0.82, 1.35, [186, 211, 237, 255], [227, 238, 249, 255]),
+            (1.35, 5.0, [227, 238, 249, 255], [143, 190, 234, 255]),
+        ] {
+            super::push_quad(
+                &mut backdrop,
+                v3(-5.0, low, -1.0),
+                v3(5.0, low, -1.0),
+                v3(5.0, high, -1.0),
+                v3(-5.0, high, -1.0),
+                v3(0., 0., 1.),
+                from,
+            );
+            let len = backdrop.colors.len();
+            backdrop.colors[len - 2..].fill(to);
+        }
         Ok(Self {
+            atlas: load_texture_file(&dir.join("racers.png")).ok_or("missing racer atlas")?,
+            studio: upload("_studio")?,
+            backdrop: backdrop.upload().ok_or("could not load portrait backdrop")?,
             seated: upload("")?,
             cycling: upload("_bike")?,
             close_seated: upload("_close")?,

@@ -88,8 +88,8 @@ void main() {
     if (portrait > 0.5) {
         float key = max(dot(n, normalize(vec3(0.56, 0.72, 0.76))), 0.0);
         float fill = max(dot(n, normalize(vec3(-0.82, 0.18, 0.54))), 0.0);
-        vLight = vec3(0.62,0.58,0.63) + vec3(0.485,0.46,0.425)*key
-               + vec3(0.14,0.18,0.23)*fill;
+        vLight = vec3(.825,.803,.815) + vec3(.211,.20,.19)*key
+               + vec3(.086,.091,.116)*fill;
     }
     vFog = smoothstep(fogStart, fogEnd, dist) * 0.84;
 }
@@ -107,8 +107,11 @@ uniform sampler2D shadowHeight;
 uniform vec3 fogCol;
 uniform float alphaScale;
 uniform float mipBias;
+uniform float portrait;
 void main() {
     vec4 tex = texture2D(texture0, vUV, mipBias);
+    // Negative U marks the vertex-coloured return faces and the racing suit.
+    if (portrait > 0.0 && vUV.x < 0.0) tex = vec4(1.0);
     vec3 lit = tex.rgb * vCol.rgb * vLight + vRim;
     float shadow = 0.0;
     if (vShadow.z < 1.0) {
@@ -2475,12 +2478,18 @@ impl Renderer3D {
                 -(steer_visual * 0.26 + slip_angle * 0.24)
             };
             let tint = if is_ghost { rgb(0x7DD3FC) } else { rgb(0xFFFFFF) };
-            self.set_f32(self.locs.rim_amt, 0.14);
             if showroom_shadow {
-                self.set_f32(self.locs.portrait, 1.0);
-            }
-            self.draw_raw(driver.mesh, driver.tris, white, tint, seat.mul(M4::rot_z(lean)));
-            if showroom_shadow {
+                self.draw_portrait(driver.mesh, driver.tris, seat.mul(M4::rot_z(lean)));
+            } else {
+                self.set_f32(self.locs.rim_amt, 0.14);
+                self.set_f32(self.locs.portrait, 0.25);
+                self.draw_raw(
+                    driver.mesh,
+                    driver.tris,
+                    self.riders.atlas.tex,
+                    tint,
+                    seat.mul(M4::rot_z(lean)),
+                );
                 self.set_f32(self.locs.portrait, 0.0);
             }
             if bike {
@@ -3028,6 +3037,17 @@ impl Renderer3D {
         self.end_pass(fb_w, fb_h);
     }
 
+    fn draw_portrait(&mut self, mesh: ffi::Mesh, tris: usize, model: M4) {
+        self.set_f32(self.locs.rim_amt, 0.055);
+        self.set_f32(self.locs.portrait, 1.0);
+        self.set_f32(self.locs.mip_bias, -0.45);
+        unsafe { ffi::rlDisableBackfaceCulling() };
+        self.draw_raw(mesh, tris, self.riders.atlas.tex, rgb(0xFFFFFF), model);
+        unsafe { ffi::rlEnableBackfaceCulling() };
+        self.set_f32(self.locs.mip_bias, 0.0);
+        self.set_f32(self.locs.portrait, 0.0);
+    }
+
     /// Renders the Sunlit Bund Waterfront Showroom Turntable (for Title & Garage Workshop!)
     /// featuring your actual Blender kart + Oriental Pearl Tower & Lujiazui skyline gleaming across the river!
     pub fn draw_showroom_3d(
@@ -3047,6 +3067,22 @@ impl Renderer3D {
     ) {
         self.last_draws = 0;
         self.last_tris = 0;
+        if cam.fov <= 15.0 {
+            // A level studio lens keeps the wheel and handlebar clear of the
+            // face. The same fully modelled head is used in the riding poses.
+            let eye = v3(cam.x, cam.y, cam.dist);
+            let target = v3(cam.x * 0.90, cam.tgt_y, 0.);
+            self.begin_pass(eye, target, cam.fov, vp_x, vp_y, vp_w, vp_h, rgb(0xC2DBF4), 28., 170.);
+            self.set_f32(self.locs.panorama, 1.);
+            let panel = &self.riders.backdrop;
+            self.draw_raw(panel.mesh, panel.tris, self.white_tex.tex, rgb(0xffffff), M4::IDENTITY);
+            self.set_f32(self.locs.panorama, 0.);
+            let driver = &self.riders.studio[driver_index % self.riders.studio.len()];
+            let base = M4::translate(v3(0., 0.395, 0.)).mul(M4::rot_y(orbit_yaw));
+            self.draw_portrait(driver.mesh, driver.tris, base);
+            self.end_pass(fb_w, fb_h);
+            return;
+        }
         if self.baked.is_none() {
             let sh = reg.track("shanghai_bund");
             let geom = TrackGeom::build(sh, reg.kit(&sh.kit));

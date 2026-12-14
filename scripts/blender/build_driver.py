@@ -15,7 +15,8 @@ from mathutils import Vector
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cclib as L
-from racer_face import Face
+from portrait_head import Portrait
+from portrait_jacket import build_jacket
 from racer_paint import bake
 from racing_suits import build_suit
 
@@ -89,7 +90,8 @@ TEAMS = {
 class Racer:
     def __init__(self, name, bike, lod):
         self.name, self.bike = name, bike
-        self.close, self.small = lod == "_close", lod == "_ai"
+        self.close, self.small = lod in ("_close", "_studio"), lod == "_ai"
+        self.studio = lod == "_studio"
         self.h = Vector((0, -0.30 if bike else 0, 0.697))
         self.parts, self.materials = [], {}
         self.suit, self.scarf, self.shadow, self.hair, self.light, self.spark = TEAMS[name]
@@ -110,6 +112,17 @@ class Racer:
             L.tube(shade, pts, radii[0], self.mat(shade), radii=radii, caps=caps, sides=sides, split=None)
         )
 
+    def surface(self, label, verts, faces, shade, uvs=None):
+        mesh = bpy.data.meshes.new(label)
+        mesh.from_pydata(verts, [], faces)
+        mesh.materials.append(self.mat(shade))
+        if uvs:
+            layer = mesh.uv_layers.new(name="UVMap")
+            for i, loop in enumerate(mesh.loops):
+                u, v = uvs[loop.vertex_index]
+                layer.data[i].uv = (u / 1672, 1 - v / 941) if u >= 0 else (-1.0, -1.0)
+        self.parts.append(L.finish(L.link(bpy.data.objects.new(label, mesh)), split=None))
+
     def relief(self, shade, points, faces):
         me = bpy.data.meshes.new(shade)
         me.from_pydata(points, [], faces)
@@ -118,10 +131,9 @@ class Racer:
 
     def distant(self):
         # The mesh baked into a rival only needs the silhouette and eyes.
-        skin = Face.STYLES[self.name][0]
-        self.egg(skin, self.h, (0.341, 0.316, 0.32), 10, 5)
+        Portrait(self).skull()
         for s in (-1, 1):
-            self.egg("ink", self.h + Vector((0.134 * s, -0.271, -0.015)), (0.059, 0.049, 0.079), 5, 2)
+            self.egg("ink", self.h + Vector((0.128 * s, -0.265, -0.088)), (0.059, 0.049, 0.079), 5, 2)
 
     def cap(self):
         n, rows = (10, 2) if self.small else (34, 7) if self.close else (16, 4)
@@ -502,19 +514,27 @@ class Racer:
 
     def export(self, path):
         L.reset()
-        build_suit(self, self.suit, self.scarf)
-        if self.small:
-            self.distant()
+        if self.close:
+            portrait = Portrait(self)
+            if self.studio:
+                build_jacket(self, portrait.cx, portrait.cy, portrait.size)
+            else:
+                build_suit(self, self.suit, self.scarf)
+            portrait.build()
         else:
-            Face(self).build()
-        self.cap()
-        if not self.small:
-            self.temples()
-        getattr(self, self.name)()
+            build_suit(self, self.suit, self.scarf)
+            if self.small:
+                self.distant()
+            else:
+                Portrait(self).skull()
+            self.cap()
+            if not self.small:
+                self.temples()
+            getattr(self, self.name)()
         bake(self)
         L.join(self.name, self.parts)
         tris = L.tri_count()
-        limit = 340 if self.small else 9800 if self.close else 1800
+        limit = 340 if self.small else 11000 if self.studio else 10000 if self.close else 1800
         if tris > limit:
             raise ValueError(f"{path}: {tris} triangles exceed budget of {limit}")
         size = L.export_glb(path)
@@ -525,6 +545,7 @@ if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     out = argv[0] if argv else os.path.join(L.ASSETS, "vehicles", "common")
     for name in TEAMS:
+        Racer(name, False, "_studio").export(os.path.join(out, name + "_studio.glb"))
         for bike in (False, True):
             for lod in ("_close", "", "_ai"):
                 file = name + ("_bike" if bike else "") + lod + ".glb"
