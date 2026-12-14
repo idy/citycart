@@ -13,7 +13,7 @@ use crate::glb::{
 use crate::m3::{color_f32, parse_hex_color, rgb, v3, wrap_angle, M4, V3};
 use crate::registry::{Registry, TrackDef};
 use crate::sim::{grid_lat, grid_s, AiStyle, BoostFxKind, Particle, ParticleKind, RaceSession, Racer};
-use crate::track::{PracticeArena, TrackGeom};
+use crate::track::{BuildingPlacement, PracticeArena, TrackGeom};
 use raylib_sys::{self as ffi, Color, RenderTexture2D, Shader, Texture2D};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CString;
@@ -713,6 +713,184 @@ fn push_flat_rect(mesh: &mut CpuMesh, x: [f32; 2], z: [f32; 2], y: f32, color: [
     );
 }
 
+fn append_building(mesh: &mut CpuMesh, source: &CpuMesh, placement: &BuildingPlacement) {
+    let s = placement.scale;
+    let transform = M4::translate(placement.pos)
+        .mul(M4::rot_y(placement.yaw))
+        .mul(M4::scale(v3(s, s, s)));
+    mesh.append_transformed(source, transform, None);
+}
+
+fn push_yard_grandstand(mesh: &mut CpuMesh, arena: PracticeArena) {
+    let x = -arena.half_width * 0.42;
+    let z = arena.half_length + 8.0;
+    let concrete = [185, 187, 171, 255];
+    let steel = [58, 84, 99, 255];
+    let canopy = [224, 223, 190, 255];
+    let trim = [227, 145, 69, 255];
+
+    // A low roofed stand with an aisle down the middle.
+    for row in 0..5 {
+        let top = 0.85 + 0.77 * row as f32;
+        let depth = z + 3.1 * row as f32;
+        push_box(
+            mesh,
+            v3(x, (top - 0.35) * 0.5, depth),
+            v3(28.5, (top + 0.35) * 0.5, 1.56),
+            concrete,
+        );
+        let seat = if row % 2 == 0 {
+            [57, 150, 151, 255]
+        } else {
+            [71, 173, 166, 255]
+        };
+        for side in [-1.0, 1.0] {
+            let seats_x = x + side * 14.8;
+            push_box(mesh, v3(seats_x, top + 0.17, depth + 0.45), v3(12.5, 0.17, 0.56), seat);
+            push_box(mesh, v3(seats_x, top + 0.46, depth + 0.95), v3(12.5, 0.28, 0.16), seat);
+        }
+        push_box(mesh, v3(x, top + 0.025, depth - 1.26), v3(1.55, 0.025, 0.16), canopy);
+    }
+
+    let rear = z + 15.4;
+    let lip = z + 0.8;
+    for dx in [-25.0, -8.0, 8.0, 25.0] {
+        push_box(mesh, v3(x + dx, 4.15, rear - 0.8), v3(0.21, 4.38, 0.24), steel);
+        push_box(
+            mesh,
+            v3(x + dx, 7.55, (rear + lip) * 0.5),
+            v3(0.19, 0.13, (rear - lip) * 0.5),
+            steel,
+        );
+    }
+    push_box(mesh, v3(x, 7.95, lip), v3(30.0, 0.36, 0.32), trim);
+    push_box(mesh, v3(x, 8.91, rear), v3(30.0, 0.22, 0.31), steel);
+    push_quad(
+        mesh,
+        v3(x - 30.0, 8.27, lip),
+        v3(x - 30.0, 9.12, rear),
+        v3(x + 30.0, 9.12, rear),
+        v3(x + 30.0, 8.27, lip),
+        v3(0.0, 1.0, -0.058).norm(),
+        canopy,
+    );
+    push_quad(
+        mesh,
+        v3(x + 30.0, 8.00, lip),
+        v3(x + 30.0, 8.85, rear),
+        v3(x - 30.0, 8.85, rear),
+        v3(x - 30.0, 8.00, lip),
+        v3(0.0, -1.0, 0.058).norm(),
+        steel,
+    );
+}
+
+fn push_yard_workshop(mesh: &mut CpuMesh, arena: PracticeArena) {
+    let x = arena.half_width * 0.34;
+    let z = arena.half_length + 19.0;
+    let facade = [208, 199, 166, 255];
+    let teal = [52, 124, 132, 255];
+    let frame = [47, 63, 75, 255];
+    let trim = [230, 151, 67, 255];
+    let front = z - 7.5;
+    push_box(mesh, v3(x, 2.75, z), v3(19.7, 3.06, 7.5), facade);
+    push_box(mesh, v3(x, 5.84, z + 0.1), v3(20.4, 0.27, 8.05), teal);
+    push_box(mesh, v3(x, 3.97, front - 2.1), v3(20.7, 0.18, 2.65), frame);
+    push_box(mesh, v3(x, 3.96, front - 4.75), v3(20.7, 0.17, 0.16), trim);
+    for dx in [-18.8, -6.5, 6.5, 18.8] {
+        push_box(mesh, v3(x + dx, 1.91, front - 4.32), v3(0.18, 2.15, 0.18), teal);
+    }
+    for (bay, dx) in [-12.1, 0.0, 12.1].into_iter().enumerate() {
+        let bx = x + dx;
+        push_box(mesh, v3(bx, 1.55, front - 0.05), v3(4.68, 1.78, 0.10), frame);
+        let door = [[84, 114, 123, 255], [84, 132, 129, 255], [98, 116, 125, 255]][bay];
+        push_box(mesh, v3(bx, 1.60, front - 0.16), v3(4.25, 1.63, 0.05), door);
+        for y in [0.8, 1.45, 2.1, 2.75] {
+            push_box(mesh, v3(bx, y, front - 0.22), v3(4.21, 0.06, 0.025), frame);
+        }
+        push_box(mesh, v3(bx, 4.93, front - 0.09), v3(4.38, 0.39, 0.11), frame);
+        for wx in [-2.80, 0.0, 2.80] {
+            push_box(
+                mesh,
+                v3(bx + wx, 4.93, front - 0.22),
+                v3(1.31, 0.24, 0.045),
+                [118, 184, 190, 255],
+            );
+        }
+    }
+}
+
+fn push_yard_fixtures(mesh: &mut CpuMesh, arena: PracticeArena) {
+    let w = arena.half_width;
+    let l = arena.half_length;
+    let post = [74, 90, 99, 255];
+    let case = [46, 65, 79, 255];
+    let lens = [255, 238, 195, 255];
+    let sign = v3(1.0, 7.4, l + 12.0);
+    let accent = [78, 189, 187, 255];
+    for x in [-5.9, 5.9] {
+        push_box(mesh, v3(sign.x + x, 4.7, sign.z), v3(0.25, 5.0, 0.35), post);
+    }
+    push_box(mesh, sign, v3(7.2, 2.1, 0.42), post);
+    push_box(mesh, sign + v3(0.0, 0.0, -0.47), v3(6.9, 1.82, 0.08), case);
+    push_box(mesh, sign + v3(0.0, 2.16, 0.0), v3(7.42, 0.14, 0.51), accent);
+    for row in 0..2 {
+        for col in 0..4 {
+            if (row + col) % 2 == 0 {
+                let cell = v3(-5.23 + col as f32 * 0.86, -0.42 + row as f32 * 0.86, -0.60);
+                push_box(mesh, sign + cell, v3(0.43, 0.43, 0.035), lens);
+            }
+        }
+    }
+    for (y, span) in [(0.62, 3.58), (-0.10, 2.86), (-0.80, 2.20)] {
+        push_box(mesh, sign + v3(1.91, y, -0.60), v3(span, 0.105, 0.035), accent);
+    }
+
+    for side in [-1.0, 1.0] {
+        // Twin banks of lamps break up the long boundary silhouette.
+        for (x, z, front) in [(side * w * 0.84, l + 8.0, true), (side * (w + 12.0), -l * 0.36, false)] {
+            let place = |across, y, inward: f32| {
+                if front {
+                    v3(x + across, y, z - inward)
+                } else {
+                    v3(x - side * inward, y, z + across)
+                }
+            };
+            let half = |across, y, depth| {
+                if front {
+                    v3(across, y, depth)
+                } else {
+                    v3(depth, y, across)
+                }
+            };
+            push_box(mesh, place(0.0, 0.62, 0.0), half(1.03, 0.97, 0.9), case);
+            push_box(mesh, place(0.0, 7.3, 0.0), half(0.24, 7.4, 0.25), post);
+            push_box(mesh, place(0.0, 14.24, 0.32), half(3.2, 0.22, 0.33), post);
+            for across in [-2.25, 0.0, 2.25] {
+                push_box(mesh, place(across, 14.17, 0.65), half(0.94, 0.70, 0.43), case);
+                for y in [13.91, 14.42] {
+                    push_box(mesh, place(across, y, 1.10), half(0.73, 0.16, 0.045), lens);
+                }
+            }
+        }
+
+        for (i, tz) in [-0.08, 0.05, 0.18].into_iter().enumerate() {
+            let x = side * (w + 4.5);
+            let z = l * tz;
+            let panel = [[72, 160, 163, 255], [228, 153, 76, 255], [76, 116, 160, 255]][i];
+            push_box(mesh, v3(x, 3.2, z), v3(0.12, 3.52, 0.12), post);
+            let near = x - side * 0.08;
+            push_box(mesh, v3(near, 5.11, z + 0.35), v3(0.09, 1.16, 0.84), panel);
+            push_box(
+                mesh,
+                v3(near - side * 0.105, 4.32, z + 0.35),
+                v3(0.025, 0.12, 0.63),
+                lens,
+            );
+        }
+    }
+}
+
 fn make_practice_ground(arena: PracticeArena) -> Option<GpuMesh> {
     let mut mesh = CpuMesh::default();
     let w = arena.half_width;
@@ -787,6 +965,9 @@ fn make_practice_ground(arena: PracticeArena) -> Option<GpuMesh> {
             }
         }
     }
+    push_yard_grandstand(&mut mesh, arena);
+    push_yard_workshop(&mut mesh, arena);
+    push_yard_fixtures(&mut mesh, arena);
     mesh.upload()
 }
 
@@ -1294,6 +1475,22 @@ impl Renderer3D {
         }
         if let Some(arena) = track.arena {
             let kit = reg.kit(&def.kit);
+            let mut grouped = BTreeMap::<(i32, i32), CpuMesh>::new();
+            if let Some(kit_meshes) = self.building_cpu.get(&def.kit) {
+                for placement in &track.buildings {
+                    if let Some(source) = kit_meshes.get(&placement.block_id) {
+                        let region = (
+                            (placement.pos.x / 96.0).floor() as i32,
+                            (placement.pos.z / 96.0).floor() as i32,
+                        );
+                        append_building(grouped.entry(region).or_default(), source, placement);
+                    }
+                }
+            }
+            let building_chunks = grouped
+                .into_values()
+                .filter_map(|mesh| mesh.upload().map(|gpu| (Bounds::of(&mesh), gpu, true)))
+                .collect();
             self.baked = Some(BakedTrack3D {
                 track_id: track.id.clone(),
                 city_gp,
@@ -1302,7 +1499,7 @@ impl Renderer3D {
                 ground_mesh: make_practice_ground(arena),
                 ground_tex: make_practice_tex(),
                 props_chunks: Vec::new(),
-                building_chunks: Vec::new(),
+                building_chunks,
                 palette_tex: load_texture_file(&kit.dir.join(&kit.palette)),
                 sky_top: parse_hex_color(&def.sky_top),
                 sky_horizon: parse_hex_color(&def.sky_horizon),
@@ -1623,10 +1820,7 @@ impl Renderer3D {
                 if entry.positions.len() + src.positions.len() >= 60_000 {
                     continue;
                 }
-                let xf = M4::translate(bp.pos)
-                    .mul(M4::rot_y(bp.yaw))
-                    .mul(M4::scale(v3(bp.scale, bp.scale, bp.scale)));
-                entry.append_transformed(src, xf, None);
+                append_building(entry, src, bp);
             }
         }
         let white_uv = palette_white_uv(&kit.dir.join(&kit.palette));

@@ -96,6 +96,16 @@ fn hash_u32(mut x: u32) -> u32 {
     x ^ (x >> 16)
 }
 
+fn pinned_landmarks(def: &TrackDef) -> impl Iterator<Item = BuildingPlacement> + '_ {
+    def.landmarks.iter().map(|landmark| BuildingPlacement {
+        block_id: landmark.block.clone(),
+        pos: v3(landmark.pos[0], landmark.pos[1], landmark.pos[2]),
+        yaw: landmark.yaw_deg.to_radians(),
+        scale: landmark.scale,
+        chunk_idx: 999,
+    })
+}
+
 impl TrackGeom {
     pub fn build(def: &TrackDef, kit: &BuildingKitDef) -> Self {
         if def.is_lab {
@@ -114,7 +124,7 @@ impl TrackGeom {
                 gates: Vec::new(),
                 boost_pads: Vec::new(),
                 coins: Vec::new(),
-                buildings: Vec::new(),
+                buildings: pinned_landmarks(def).collect(),
             };
         }
         let n = def.points.len();
@@ -317,15 +327,7 @@ impl TrackGeom {
             cur_s += step_m;
         }
         // Pinned iconic hero landmarks (Oriental Pearl, Lujiazui towers, Bund clock buildings)
-        for lm in &def.landmarks {
-            buildings.push(BuildingPlacement {
-                block_id: lm.block.clone(),
-                pos: v3(lm.pos[0], lm.pos[1], lm.pos[2]),
-                yaw: lm.yaw_deg.to_radians(),
-                scale: lm.scale,
-                chunk_idx: 999,
-            });
-        }
+        buildings.extend(pinned_landmarks(def));
 
         TrackGeom {
             id: def.id.clone(),
@@ -444,5 +446,27 @@ mod tests {
         assert!(arena.half_width >= 100.0 && arena.half_length >= 90.0);
         assert!(geom.segs.is_empty() && geom.coins.is_empty());
         assert!(geom.gates.is_empty() && geom.boost_pads.is_empty());
+    }
+
+    #[test]
+    fn practice_landmarks_stay_outside_the_driving_area() {
+        let reg = Registry::load().unwrap();
+        let def = reg.track("drift_lab");
+        let kit = reg.kit(&def.kit);
+        let geom = TrackGeom::build(def, kit);
+        let arena = geom.arena.unwrap();
+
+        assert!(!geom.buildings.is_empty());
+        for landmark in &geom.buildings {
+            let block = kit.blocks.iter().find(|block| block.id == landmark.block_id).unwrap();
+            let [width, length] = block.footprint;
+            let radius = width.hypot(length) * landmark.scale * 0.5;
+            assert!(
+                landmark.pos.x.abs() - radius > arena.half_width
+                    || landmark.pos.z.abs() - radius > arena.half_length,
+                "{} crosses the practice yard boundary",
+                landmark.block_id,
+            );
+        }
     }
 }

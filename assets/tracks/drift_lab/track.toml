@@ -23,3 +23,120 @@ drs_zones = []
 pit_lane = [0.0, 0.0, 0.0]
 checkpoints = []
 boost_pads = []
+
+# Riverside skyline behind the paddock and spectator area.
+[[landmarks]]
+block = "tower_glass_a"
+pos = [-101.0, -0.30, 163.0]
+yaw_deg = 168.0
+scale = 0.81
+
+[[landmarks]]
+block = "tower_glass_b"
+pos = [-66.0, -0.30, 188.0]
+yaw_deg = 194.0
+scale = 0.63
+
+[[landmarks]]
+block = "tower_pearl"
+pos = [89.0, -0.30, 190.0]
+yaw_deg = 172.0
+scale = 0.87
+
+[[landmarks]]
+block = "tower_glass_a"
+pos = [121.0, -0.30, 168.0]
+yaw_deg = 154.0
+scale = 0.68
+
+# Planting and lamp pairs stay beyond the outer rail.
+[[landmarks]]
+block = "streetlamp_tree"
+pos = [-101.0, -0.30, 127.0]
+yaw_deg = 182.0
+scale = 1.22
+
+[[landmarks]]
+block = "streetlamp_tree"
+pos = [6.0, -0.30, 120.0]
+yaw_deg = 164.0
+scale = 1.35
+
+[[landmarks]]
+block = "streetlamp_tree"
+pos = [78.0, -0.30, 127.0]
+yaw_deg = 211.0
+scale = 1.22
+
+[[landmarks]]
+block = "streetlamp_tree"
+pos = [-123.0, -0.30, 77.0]
+yaw_deg = 107.0
+scale = 1.28
+
+[[landmarks]]
+block = "streetlamp_tree"
+pos = [-124.0, -0.30, -12.0]
+yaw_deg = 74.0
+scale = 1.30
+
+[[landmarks]]
+block = "streetlamp_tree"
+pos = [-121.0, -0.30, -77.0]
+yaw_deg = 86.0
+scale = 1.12
+
+[[landmarks]]
+block = "streetlamp_tree"
+pos = [122.0, -0.30, 72.0]
+yaw_deg = -108.0
+scale = 1.29
+
+[[landmarks]]
+block = "streetlamp_tree"
+pos = [121.0, -0.30, -9.0]
+yaw_deg = -98.0
+scale = 1.18
+
+[[landmarks]]
+block = "streetlamp_tree"
+pos = [123.0, -0.30, -80.0]
+yaw_deg = -69.0
+scale = 1.31
+
+[[landmarks]]
+block = "streetlamp_tree"
+pos = [-69.0, -0.30, -113.0]
+yaw_deg = 19.0
+scale = 1.22
+
+[[landmarks]]
+block = "streetlamp_tree"
+pos = [62.0, -0.30, -114.0]
+yaw_deg = -17.0
+scale = 1.19
+
+# Lower street blocks bring the skyline down when looking away from the water.
+[[landmarks]]
+block = "street_low_a"
+pos = [-137.0, -0.30, 53.0]
+yaw_deg = 93.0
+scale = 1.20
+
+[[landmarks]]
+block = "street_low_b"
+pos = [143.0, -0.30, -61.0]
+yaw_deg = -82.0
+scale = 1.15
+
+[[landmarks]]
+block = "street_low_b"
+pos = [-36.0, -0.30, -124.0]
+yaw_deg = 9.0
+scale = 1.19
+
+[[landmarks]]
+block = "street_low_a"
+pos = [20.0, -0.30, -126.0]
+yaw_deg = -11.0
+scale = 1.17
