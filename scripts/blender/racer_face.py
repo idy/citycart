@@ -288,7 +288,7 @@ class Sculpt:
             else:
                 self.mouth(edge)
         # Weld both temples so the face and the back have a single normal
-        # at the UV seam. The nape has per-corner solid colour in the atlas.
+        # along the jaw. Record where the UVs wrap around to the nape.
         self.front_count = len(self.faces)
         for j, row in enumerate(back):
             ring = [grid[2 * n, j]] + [self.point(p) for p in row[1:-1]] + [grid[0, j]]

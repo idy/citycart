@@ -1,13 +1,14 @@
 """Portrait jackets fitted to the four pilots on the original colour sheet.
 
 Jacket sections use sheet pixels (right, down, toward camera). The front
-panels sample the artwork at the corresponding points. Rear panels are
-independent solid materials so the chest zipper never appears on the back.
+panels sample the artwork at the corresponding points. The chest has a solid
+back panel to keep the zipper on the front. Sleeves wrap continuously.
 """
 
 from math import cos, pi, sin, sqrt
 
 from mathutils import Vector
+from racer_paint import sample
 
 
 # Jacket centre, shoulders, silhouette half-width and zipper centre at hem.
@@ -45,17 +46,26 @@ def build_jacket(r, center_x, center_y, scale):
             reverse.append((0, i, i + 1))
             reverse.append((end, end + i + 1, end + i))
 
-        # Compact each panel, keeping only referenced vertices.
-        for faces, textured in ((front, True), (reverse, False)):
-            used = sorted({v for face in faces for v in face})
-            remap = {v: i for i, v in enumerate(used)}
-            r.surface(
-                label if textured else label + " lining",
-                [xyz[i] for i in used],
-                [tuple(remap[i] for i in face) for face in faces],
-                shade,
-                [tex[i] for i in used] if textured else None,
-            )
+        # Keep the silhouette welded. The sleeves carry their stripes all
+        # the way around. Fade the other returns from the exact edge pigment
+        # to the lining instead of projecting the zipper and chin on the back.
+        r.surface(label, xyz, front + reverse, shade, tex)
+        if label == "Sleeve":
+            return
+        mesh = r.parts[-1].data
+        lining = Vector(r.mat(shade).node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value[:3])
+        colors = {}
+        for i in range(mesh.polygons[len(front)].loop_start, len(mesh.loops)):
+            mesh.uv_layers.active.data[i].uv = (-1.0, -1.0)
+            vertex = mesh.loops[i].vertex_index
+            if vertex in colors:
+                continue
+            j, k = divmod(vertex, n)
+            border = mid if abs(k - mid) < min(n - k, k) else 0
+            u, v = tex[j * n + border]
+            amount = min(1, abs(sin(2 * pi * k / n)) * 1.15)
+            colors[vertex] = sample(round(u), round(v), 2).lerp(lining, amount)
+        r.lining_colors[mesh] = colors
 
     def loft(label, rows, shade, n, neck=False):
         # Each row is [sheet height, centre, half-width, centre depth, half-depth].

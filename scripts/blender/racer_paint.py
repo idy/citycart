@@ -97,6 +97,7 @@ def bake(r):
             uv = mesh.uv_layers.new(name="UVMap")
             for loop in uv.data:
                 loop.uv = (-1.0, -1.0)
+        lining = r.lining_colors.get(mesh)
         shades = [
             (m.name, Vector(m.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value[:3]))
             for m in mesh.materials
@@ -124,6 +125,8 @@ def bake(r):
                         else 1
                     )
                     rgb = (value,) * 3
+                elif lining is not None:
+                    rgb = lining[mesh.loops[i].vertex_index]
                 else:
                     rgb = tint(r, key, obj.name, co, color.copy())
                 layer.data[i].color = (*rgb, 1)

@@ -8,7 +8,7 @@ Source coordinates use the top-left of the concept sheet as the origin.
 
 from math import cos, sin, pi, sqrt, tau
 from mathutils import Vector
-from racer_face import IRIS_X, IRIS_Y, Sculpt, face_form, interpolate as lerp
+from racer_face import IRIS_X, IRIS_Y, Sculpt, face_form, interpolate as lerp, section
 
 # X pivot, Y pivot, eyes, tip of nose, upper lip, lower lip, chin
 PROFILES = {
@@ -118,7 +118,7 @@ class Portrait:
             # Separate the temples from the front drawing. The front sheet
             # has locks over the cheeks, ending directly beside the lashes.
             uv = mesh.uv_layers.active.data
-            for polygon in mesh.polygons:
+            for polygon in mesh.polygons[: patch.front_count]:
                 x, _, z = polygon.center - self.r.h
                 y = -z / self.size
                 edge = lerp(
@@ -135,14 +135,10 @@ class Portrait:
                     ],
                     y,
                 )[0]
-                on_back = polygon.index >= patch.front_count
-                if not on_back and abs(x) / self.size < edge:
+                if abs(x) / self.size < edge:
                     continue
                 for i in polygon.loop_indices:
                     dx, t, _ = patch.points[mesh.loops[i].vertex_index]
-                    if on_back:
-                        uv[i].uv = (-1.0, -1.0)
-                        continue
                     # Sample the skin between the lower lash and the jaw.
                     # Follow the original UV at the front edge of the blush.
                     fade = min(1, max(0, (abs(dx) - 70) / 46))
@@ -164,6 +160,7 @@ class Portrait:
                     weight = min(1, max((87 - t) / 9, (abs(dx) - 73) / 13, 0))
                     a, b = uv[i].uv
                     uv[i].uv = (a + (u / 1672 - a) * weight, b + (1 - v / 941 - b) * weight)
+            self.wrap_nape(mesh, patch)
         else:
             self.grid("Face form", [row(points, True) for points in front], self.skin)
             self.grid("Nape skin", [row(points, False) for points in back], self.skin)
@@ -191,6 +188,37 @@ class Portrait:
                 5,
                 3,
             )
+
+    def wrap_nape(self, mesh, patch):
+        """Continue the cheek island across the welded jaw and nape."""
+        uv = mesh.uv_layers.active.data
+        start = mesh.polygons[patch.front_count].loop_start
+        # Reuse each boundary UV exactly, so normals, texture and paint
+        # lighting agree even where the profile rolls under the chin.
+        front = {loop.vertex_index: uv[loop.index].uv[:] for loop in mesh.loops[:start]}
+        for loop in mesh.loops[start:]:
+            i = loop.vertex_index
+            if i in front:
+                uv[loop.index].uv = front[i]
+                continue
+            x, y, _ = patch.points[i]
+            # Bend each half of the return around the mouth in the atlas,
+            # meeting in a small strip of unmarked skin below the lower lip.
+            q = min(1, abs(x) / section(y)[0])
+            width = lerp([(40, 46), (90, 45), (118, 40), (145, 17), (161, 0)], y)[0]
+            v = lerp(
+                [
+                    (40, self.nose + 18),
+                    (85, self.nose + 20),
+                    (112, self.lip + 16),
+                    (150, self.chin - 9),
+                    (161, self.chin - 4),
+                ],
+                y,
+            )[0]
+            v += max(0, self.chin - 13 - v) * min(1, (1 - q) / 0.61)
+            u = self.cx + (1 if x > 0 else -1) * width * min(1, q / 0.58)
+            uv[loop.index].uv = (u / 1672, 1 - v / 941)
 
     def swatch(self, u, v):
         # Clean colour ribbons on the crown for surfaces facing away from

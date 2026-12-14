@@ -94,6 +94,7 @@ class Racer:
         self.studio = lod == "_studio"
         self.h = Vector((0, -0.30 if bike else 0, 0.697))
         self.parts, self.materials = [], {}
+        self.lining_colors = {}
         self.suit, self.scarf, self.shadow, self.hair, self.light, self.spark = TEAMS[name]
 
     def mat(self, shade):
