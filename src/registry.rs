@@ -34,6 +34,17 @@ pub enum WheelLayout {
     Enclosed,
 }
 
+pub const DEFAULT_BODY_KIT: &str = "aurora";
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct BodyKit {
+    pub id: String,
+    pub name: String,
+    pub name_zh: String,
+    pub body_glb: String,
+    pub lite_glb: String,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct VehicleDef {
     #[serde(default)]
@@ -55,6 +66,9 @@ pub struct VehicleDef {
     pub default_flame: String,
     pub body_glb: String,
     pub lite_glb: String,
+    /// Only alternatives are listed in TOML. Index zero is the stock body.
+    #[serde(default)]
+    pub body_kits: Vec<BodyKit>,
     /// Optional ~1.5k-tri model for rival karts on the handheld.
     #[serde(default)]
     pub ai_glb: Option<String>,
@@ -65,6 +79,10 @@ pub struct VehicleDef {
 }
 
 impl VehicleDef {
+    pub fn kit_index(&self, id: &str) -> usize {
+        self.body_kits.iter().position(|kit| kit.id == id).unwrap_or(0)
+    }
+
     pub fn has_rider(&self) -> bool {
         self.layout != WheelLayout::Enclosed
     }
@@ -221,6 +239,30 @@ impl Registry {
                 if toml_p.is_file() {
                     let raw = std::fs::read_to_string(&toml_p).map_err(|e| format!("{}: {e}", toml_p.display()))?;
                     let mut v: VehicleDef = toml::from_str(&raw).map_err(|e| format!("{}: {e}", toml_p.display()))?;
+                    if !v.body_kits.is_empty() {
+                        for (i, kit) in v.body_kits.iter().enumerate() {
+                            if kit.id.is_empty()
+                                || kit.id == DEFAULT_BODY_KIT
+                                || v.body_kits[..i].iter().any(|k| k.id == kit.id)
+                            {
+                                return Err(format!(
+                                    "{}: invalid or duplicate body kit '{}'",
+                                    toml_p.display(),
+                                    kit.id
+                                ));
+                            }
+                        }
+                        v.body_kits.insert(
+                            0,
+                            BodyKit {
+                                id: DEFAULT_BODY_KIT.into(),
+                                name: "Aurora".into(),
+                                name_zh: "极光".into(),
+                                body_glb: v.body_glb.clone(),
+                                lite_glb: v.lite_glb.clone(),
+                            },
+                        );
+                    }
                     v.dir = d;
                     vehicles.push(v);
                 }

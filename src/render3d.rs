@@ -644,7 +644,8 @@ pub struct Renderer3D {
     horizon: Option<(GpuMesh, OwnedTexture)>,
     fx_tex: OwnedTexture,
     pub handheld_mode: bool,
-    pub vehicles: HashMap<String, VehicleModel>,
+    // Stock body first, then cosmetics in the vehicle manifest's order.
+    vehicles: HashMap<String, Vec<VehicleModel>>,
     /// Handheld rival LOD (`ai_glb`), when a vehicle ships one.
     pub ai_vehicles: HashMap<String, VehicleModel>,
     riders: riders::Riders,
@@ -1540,10 +1541,17 @@ impl Renderer3D {
 
         let mut vehicles = HashMap::new();
         for v in &reg.vehicles {
-            let glb_name = if handheld_mode { &v.lite_glb } else { &v.body_glb };
-            let path = v.dir.join(glb_name);
-            let model = load_vehicle_glb(&path, &[])?;
-            vehicles.insert(v.id.clone(), model);
+            let load =
+                |full: &str, lite: &str| load_vehicle_glb(&v.dir.join(if handheld_mode { lite } else { full }), &[]);
+            let bodies = if v.body_kits.is_empty() {
+                vec![load(&v.body_glb, &v.lite_glb)?]
+            } else {
+                v.body_kits
+                    .iter()
+                    .map(|k| load(&k.body_glb, &k.lite_glb))
+                    .collect::<Result<_, _>>()?
+            };
+            vehicles.insert(v.id.clone(), bodies);
         }
         let crew_dir = reg.root.join("vehicles/common");
         let riders = riders::Riders::load(&crew_dir)?;
@@ -2315,11 +2323,17 @@ impl Renderer3D {
         self.last_tris += tris;
     }
 
+    fn body_model(&self, vehicle: &str, kit: usize) -> Option<&VehicleModel> {
+        let models = self.vehicles.get(vehicle)?;
+        models.get(kit).or_else(|| models.first())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_kart_instance(
         &mut self,
         reg: &Registry,
         vehicle_id: &str,
+        body_kit: usize,
         driver_index: usize,
         pedal_phase: f32,
         paint_hex: &str,
@@ -2388,9 +2402,9 @@ impl Renderer3D {
         let vmodel = if fast_ai_lod {
             self.ai_vehicles
                 .get(vehicle_id)
-                .or_else(|| self.vehicles.get(vehicle_id))
+                .or_else(|| self.body_model(vehicle_id, body_kit))
         } else {
-            self.vehicles.get(vehicle_id)
+            self.body_model(vehicle_id, body_kit)
         };
         let Some(vmodel) = vmodel else { return };
         let paint_mesh = vmodel.paint_mesh.as_ref().map(|g| (g.mesh, g.tris));
@@ -2551,7 +2565,7 @@ impl Renderer3D {
             let road = road_pose(&sim.track, p);
             let mut wheel_l = v3(0.58, 0.047, -0.72);
             let mut wheel_r = v3(-0.58, 0.047, -0.72);
-            if let Some(model) = self.vehicles.get(&p.vehicle_id) {
+            if let Some(model) = self.body_model(&p.vehicle_id, p.body_kit) {
                 for wheel in model.wheels.iter().filter(|w| !w.is_front) {
                     let track_pos = v3(wheel.pivot.x, 0.047, wheel.pivot.z);
                     if p.vehicle_def.bicycle() || track_pos.x >= 0.0 {
@@ -2982,7 +2996,7 @@ impl Renderer3D {
                 && r.style != AiStyle::Ghost
                 && (ri == 0 || !self.handheld_mode || r.pos.xz_dist_sq(eye) < 36.0 * 36.0)
             {
-                let sockets = self.vehicles.get(&r.vehicle_id).map(|v| &v.sockets);
+                let sockets = self.body_model(&r.vehicle_id, r.body_kit).map(|v| &v.sockets);
                 let exhaust_socket = |name, fallback| sockets.and_then(|v| v.get(name)).copied().unwrap_or(fallback);
                 exhausts.push(Exhaust {
                     world,
@@ -3009,6 +3023,7 @@ impl Renderer3D {
             self.draw_kart_instance(
                 reg,
                 &r.vehicle_id,
+                r.body_kit,
                 (sim.driver_index + if r.style == AiStyle::Ghost { 0 } else { ri }) % crate::economy::DRIVER_COUNT,
                 r.pedal_phase,
                 &r.paint_hex,
@@ -3054,6 +3069,7 @@ impl Renderer3D {
         &mut self,
         reg: &Registry,
         kart: &KartInstance,
+        body_kit: usize,
         orbit_yaw: f32,
         _time_s: f32,
         mut cam: ShowCam,
@@ -3121,6 +3137,7 @@ impl Renderer3D {
         self.draw_kart_instance(
             reg,
             &kart.vehicle_id,
+            body_kit,
             driver_index,
             0.70,
             &kart.paint,

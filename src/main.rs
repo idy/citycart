@@ -11,6 +11,7 @@
 //! - `CITYCART_AUTOPILOT=1`: AI drives the player kart.
 //! - `CITYCART_CAPTURE=FILE.png` + `CITYCART_SCENE=title|modes|grid|race|boost|impact|lab|lab-drift|garage|style|dealer|rush|f1|license|pause|result|stamp`:
 //!   render one deterministic hidden-window frame to PNG and exit.
+//! - `CITYCART_BODY_KIT=aurora|gale|blaze`: select a body for hidden captures and profiling.
 //! - `CITYCART_PROFILE_FRAMES=N`: benchmark N autopilot race frames and print 3D stats.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -95,6 +96,12 @@ fn run_check_install() {
         assert!(p.is_file(), "missing {}", p.display());
         let p_lite = v.dir.join(&v.lite_glb);
         assert!(p_lite.is_file(), "missing {}", p_lite.display());
+        for kit in v.body_kits.iter().skip(1) {
+            for file in [&kit.body_glb, &kit.lite_glb] {
+                let path = v.dir.join(file);
+                assert!(path.is_file(), "missing {}", path.display());
+            }
+        }
     }
     for name in registry::DRIVER_MODELS {
         for suffix in ["", "_bike", "_ai", "_bike_ai", "_close", "_bike_close", "_studio"] {
@@ -258,6 +265,12 @@ fn setup_capture_scene(app: &mut App, scene: &str) -> u32 {
             app.garage_tab = if scene == "style" { 1 } else { 2 };
             app.garage_row = 0;
             app.garage_col = 2;
+            let kart = app.save.active_kart();
+            let def = app.reg.vehicle(&kart.vehicle_id);
+            if scene == "style" && !def.body_kits.is_empty() {
+                app.garage_row = screens::KIT_ROW;
+                app.garage_col = def.kit_index(&kart.body_kit);
+            }
             app.orbit_yaw = 0.9;
         }
         "modes" => {
@@ -475,6 +488,15 @@ fn main() {
             .and_then(|v| v.parse::<usize>().ok())
         {
             app.save.driver_index = driver.min(crate::economy::DRIVER_COUNT - 1);
+        }
+    }
+    if hidden {
+        if let Ok(id) = std::env::var("CITYCART_BODY_KIT") {
+            let kart = app.save.active_kart_mut();
+            let def = app.reg.vehicle(&kart.vehicle_id);
+            if let Some(kit) = def.body_kits.get(def.kit_index(&id)) {
+                kart.body_kit.clone_from(&kit.id);
+            }
         }
     }
     app.autopilot = std::env::var("CITYCART_AUTOPILOT").is_ok_and(|v| v == "1") || profile_frames.is_some();

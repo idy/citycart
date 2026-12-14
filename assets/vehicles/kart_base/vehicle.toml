@@ -31,3 +31,19 @@ drift_grip = 1.02
 charge_rate = 1.04
 launch_bonus = 1.15
 wall_keep = 0.92
+
+# The original body is Aurora. Both alternatives share its running gear,
+# driver position, upgrade sockets and physics. Rivals use the default LOD.
+[[body_kits]]
+id = "gale"
+name = "Gale"
+name_zh = "疾风"
+body_glb = "body_gale.glb"
+lite_glb = "body_gale_lite.glb"
+
+[[body_kits]]
+id = "blaze"
+name = "Blaze"
+name_zh = "赤焰"
+body_glb = "body_blaze.glb"
+lite_glb = "body_blaze_lite.glb"

@@ -8,7 +8,7 @@
 use crate::audio::{AudioBank, EngineMix, Scene, Ui};
 use crate::economy::{
     KartInstance, LicenseTier, RaceMode, SaveData, UpgradeSlot, DRIVER_COUNT, FLAME_COST, FLAME_PALETTE, PAINT_COST,
-    PAINT_PALETTE, UPGRADE_COSTS,
+    paint_colors, UPGRADE_COSTS,
 };
 use crate::input::{Button, Controls};
 use crate::m3::{parse_hex_color, rgb, rgba, V3};
@@ -72,6 +72,7 @@ const PAUSE_ITEMS: usize = 8;
 const PAUSE_MUSIC: usize = 3;
 pub(crate) const DRIVER_TAB: usize = 3;
 const GARAGE_TABS: usize = 4;
+pub(crate) const KIT_ROW: usize = 2;
 
 // This order is shared by the saved selection and both sets of rider poses.
 struct Driver {
@@ -389,7 +390,11 @@ impl App {
         exam_id: Option<&'static str>,
         tour: Option<TourState>,
     ) {
-        let sim = RaceSession::new(&self.reg, &self.save, mode, track_id, exam_id, tour);
+        let mut sim = RaceSession::new(&self.reg, &self.save, mode, track_id, exam_id, tour);
+        // A test drive can borrow a preview without writing it to the garage.
+        if mode == RaceMode::DriftLab && self.previewing_kit() {
+            sim.racers[0].body_kit = self.garage_col;
+        }
         self.r3d.cam_initialized = false;
         self.r3d.clear_skids();
         self.sim = Some(sim);
@@ -643,10 +648,17 @@ impl App {
         }
     }
 
+    fn previewing_kit(&self) -> bool {
+        self.screen == Screen::Garage && self.garage_tab == 1 && self.garage_row == KIT_ROW
+    }
+
     fn garage_rows(&self) -> usize {
         match self.garage_tab {
             0 => 4,
-            1 => 2,
+            1 => {
+                let vehicle = self.reg.vehicle(&self.save.active_kart().vehicle_id);
+                2 + usize::from(!vehicle.body_kits.is_empty())
+            }
             DRIVER_TAB => DRIVER_COUNT,
             _ => self.reg.vehicles.len() + 1,
         }
@@ -667,12 +679,12 @@ impl App {
         let rows = self.garage_rows();
         if c.nav(Button::Up) {
             self.garage_row = (self.garage_row + rows - 1) % rows;
-            self.garage_col = self.garage_col.min(self.swatch_count() - 1);
+            self.focus_swatch();
             self.moved();
         }
         if c.nav(Button::Down) {
             self.garage_row = (self.garage_row + 1) % rows;
-            self.garage_col = self.garage_col.min(self.swatch_count() - 1);
+            self.focus_swatch();
             self.moved();
         }
         if self.garage_tab == 1 {
@@ -753,9 +765,19 @@ impl App {
                     }
                 }
             }
+            1 if self.garage_row == KIT_ROW => {
+                self.save.equip_body_kit(&self.reg, self.garage_col);
+                self.audio.ui(Ui::Ok);
+                self.notify(if zh {
+                    "已换上车身套件！"
+                } else {
+                    "Body kit equipped!"
+                });
+            }
             1 => {
                 let (res, ok_msg, need) = if self.garage_row == 0 {
-                    let hex = PAINT_PALETTE[self.garage_col.min(PAINT_PALETTE.len() - 1)];
+                    let def = self.reg.vehicle(&self.save.active_kart().vehicle_id);
+                    let hex = paint_colors(&def.default_paint).nth(self.garage_col).unwrap_or(&def.default_paint);
                     (
                         self.save.set_paint(hex),
                         if zh { "涂装已换上！" } else { "Paint applied!" },
@@ -842,11 +864,20 @@ impl App {
         }
     }
 
-    fn swatch_count(&self) -> usize {
-        if self.garage_row == 0 {
-            PAINT_PALETTE.len()
+    fn focus_swatch(&mut self) {
+        if self.previewing_kit() {
+            let kart = self.save.active_kart();
+            self.garage_col = self.reg.vehicle(&kart.vehicle_id).kit_index(&kart.body_kit);
         } else {
-            FLAME_PALETTE.len()
+            self.garage_col = self.garage_col.min(self.swatch_count() - 1);
+        }
+    }
+
+    fn swatch_count(&self) -> usize {
+        match self.garage_row {
+            0 => paint_colors(&self.reg.vehicle(&self.save.active_kart().vehicle_id).default_paint).count(),
+            KIT_ROW if self.garage_tab == 1 => self.reg.vehicle(&self.save.active_kart().vehicle_id).body_kits.len(),
+            _ => FLAME_PALETTE.len(),
         }
     }
 
@@ -1222,6 +1253,7 @@ impl App {
     /// Renders the 3D viewport into explicit framebuffer rectangle `(vp_x, vp_y, vp_w, vp_h)`.
     pub fn render_3d(&mut self, vp_x: i32, vp_y: i32, vp_w: i32, vp_h: i32, fb_w: i32, fb_h: i32) {
         let choosing_driver = self.screen == Screen::Garage && self.garage_tab == DRIVER_TAB;
+        let active = self.save.active_kart();
         let cam = match self.screen {
             Screen::Race | Screen::Result => {
                 if let Some(sim) = &self.sim {
@@ -1252,10 +1284,13 @@ impl App {
                     fov: 34.0,
                 }
             }
+            // Leave room for the widest nose and wing between the Style panels.
+            Screen::Garage if self.garage_tab == 1 && !self.reg.vehicle(&active.vehicle_id).body_kits.is_empty() => {
+                ShowCam { dist: 7.55, ..ShowCam::GARAGE }
+            }
             Screen::Garage => ShowCam::GARAGE,
             Screen::Modes | Screen::License => ShowCam::BACKDROP,
         };
-        let active = self.save.active_kart();
         // Keep closed cars selected for races. Only the driver close-up
         // borrows an open kart so the player can see the character.
         let stand_in;
@@ -1278,9 +1313,15 @@ impl App {
         } else {
             0.45 + self.orbit_yaw.sin() * 0.69
         };
+        let body_kit = if self.previewing_kit() {
+            self.garage_col
+        } else {
+            self.reg.vehicle(&kart.vehicle_id).kit_index(&kart.body_kit)
+        };
         self.r3d.draw_showroom_3d(
             &self.reg,
             kart,
+            body_kit,
             yaw,
             self.time_s,
             cam,
@@ -2120,6 +2161,9 @@ impl App {
                 }
             },
         )];
+        if self.previewing_kit() {
+            hints.push(("◀▶", if zh { "预览" } else { "Preview" }));
+        }
         if self.garage_tab != 2 {
             hints.push((c.label(Button::Y), if zh { "试驾" } else { "Test" }));
         }
@@ -2310,10 +2354,12 @@ impl App {
         let zh = self.zh();
         let kart = self.save.active_kart();
         let (x, w) = (436.0, 190.0);
+        let vehicle = self.reg.vehicle(&kart.vehicle_id);
+        let paints: Vec<_> = paint_colors(&vehicle.default_paint).collect();
         let rows: [(&str, &[&str], u32, &str); 2] = [
             (
                 if zh { "车身涂装" } else { "BODY PAINT" },
-                &PAINT_PALETTE,
+                &paints,
                 PAINT_COST,
                 &kart.paint,
             ),
@@ -2336,9 +2382,11 @@ impl App {
                 self.time_s,
             );
             ui::text(title, px + 12.0, py + 6.0, 13.0, pal::WHITE, true, Align::Left);
+            let owned = if r == 0 { &kart.owned_paints } else { &kart.owned_flames };
+            let price = if sel_row && owned.iter().any(|s| s == pal_list[self.garage_col]) { 0 } else { *cost };
             ui::coin(px + pw - 46.0, py + 13.0, 5.5);
             ui::text(
-                &cost.to_string(),
+                &price.to_string(),
                 px + pw - 37.0,
                 py + 6.0,
                 12.0,
@@ -2355,7 +2403,7 @@ impl App {
                     11.0 + 1.5 * ui::ease_out_back(self.focus_t / 0.2)
                 } else {
                     9.0
-                };
+                } * (step / 24.0).min(1.0);
                 unsafe {
                     if focused {
                         ffi::DrawCircleV(Vector2 { x: cx, y: cy }, rr + 5.0, ui::INK);
@@ -2370,26 +2418,86 @@ impl App {
             }
             y += 88.0;
         }
-        // Status of the focused swatch.
-        let (hex, owned, eq) = if self.garage_row == 0 {
-            let h = PAINT_PALETTE[self.garage_col.min(PAINT_PALETTE.len() - 1)];
-            (h, kart.owned_paints.iter().any(|p| p == h), kart.paint == h)
-        } else {
-            let h = FLAME_PALETTE[self.garage_col.min(FLAME_PALETTE.len() - 1)];
-            (h, false, kart.flame == h)
+        let equipped = vehicle.kit_index(&kart.body_kit);
+        if !vehicle.body_kits.is_empty() {
+            let selected = self.previewing_kit();
+            let pos = if selected { self.garage_col } else { equipped };
+            let fill = if selected { rgb(0x1F3A8A) } else { rgba(0x16234A, 0.94) };
+            let (px, py, pw, _) = ui::plate(
+                x,
+                y,
+                w,
+                76.0,
+                Plate::new(fill).focus(self.focus(selected) * 0.5),
+                self.time_s,
+            );
+            ui::text(
+                if zh { "车身套件" } else { "BODY KIT" },
+                px + 12.0,
+                py + 6.0,
+                13.0,
+                pal::WHITE,
+                true,
+                Align::Left,
+            );
+            ui::text(
+                if zh { "免费" } else { "FREE" },
+                px + pw - 12.0,
+                py + 6.0,
+                12.0,
+                pal::EMERALD,
+                true,
+                Align::Right,
+            );
+            let step = (pw - 18.0) / vehicle.body_kits.len() as f32;
+            for (i, choice) in vehicle.body_kits.iter().enumerate() {
+                let sx = px + 9.0 + step * i as f32;
+                let on = i == pos;
+                let color = if on { pal::GOLD } else { ui::INK };
+                ui::slant(sx + 2.0, py + 32.0, step - 4.0, 29.0, color, color);
+                ui::text(
+                    if zh { &choice.name_zh } else { &choice.name },
+                    sx + step * 0.5,
+                    py + 39.0,
+                    12.5,
+                    if on { ui::INK } else { pal::MUTED },
+                    true,
+                    Align::Center,
+                );
+                if i == equipped {
+                    ui::slant(sx + 8.0, py + 64.0, step - 16.0, 3.0, pal::EMERALD, pal::EMERALD);
+                }
+            }
+            y += 88.0;
+        }
+        let (owned, eq) = match self.garage_row {
+            0 => {
+                let h = paints[self.garage_col];
+                (kart.owned_paints.iter().any(|p| p == h), kart.paint == h)
+            }
+            KIT_ROW => (true, equipped == self.garage_col),
+            _ => {
+                let h = FLAME_PALETTE[self.garage_col];
+                (kart.owned_flames.iter().any(|p| p == h), kart.flame == h)
+            }
         };
-        let _ = hex;
         let msg = if eq {
             if zh {
                 "正在使用"
             } else {
                 "Equipped"
             }
+        } else if self.previewing_kit() {
+            if zh {
+                "预览中 · 按 A 换上"
+            } else {
+                "Preview · A to equip"
+            }
         } else if owned {
             if zh {
                 "已拥有，按 A 换上"
             } else {
-                "Owned: A to apply"
+                "Owned · A to apply"
             }
         } else if zh {
             "按 A 购买并换上"

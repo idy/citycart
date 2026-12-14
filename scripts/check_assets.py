@@ -139,11 +139,21 @@ for toml_path in sorted(veh_dir.glob("*/vehicle.toml")):
     if layout not in ("bicycle", "kart", "enclosed"):
         fail(f"vehicle {vid}: invalid layout {layout}")
     ref_layout = None
-    # ai_glb (handheld AI-kart LOD) is optional; when present it must match body_glb's layout too
-    for key, limit in [("body_glb", 12000), ("lite_glb", 6500), ("ai_glb", 1800)]:
-        if key == "ai_glb" and key not in spec:
-            continue
-        glb = toml_path.parent / spec[key]
+    stock_lite = 6500
+    # Body kits use the same rig as the stock export. The AI shares one LOD.
+    models = [(key, spec[key], limit) for key, limit in (("body_glb", 12000), ("lite_glb", 6500))]
+    if "ai_glb" in spec:
+        models.append(("ai_glb", spec["ai_glb"], 1800))
+    kit_ids = {"aurora"}
+    for kit in spec.get("body_kits", []):
+        ident = kit["id"]
+        if ident in kit_ids or not ident.strip():
+            fail(f"vehicle {vid} has a duplicate or empty body kit id {ident!r}")
+        kit_ids.add(ident)
+        for field, limit in (("body_glb", 12000), ("lite_glb", 6500)):
+            models.append((f"{ident}/{field}", kit[field], limit))
+    for key, file, limit in models:
+        glb = toml_path.parent / file
         if not glb.is_file():
             fail(f"vehicle {vid} missing {glb.relative_to(ROOT)}")
             continue
@@ -152,6 +162,11 @@ for toml_path in sorted(veh_dir.glob("*/vehicle.toml")):
         check_vehicle_layout(vid, key, world, min_y, info["nodes"], layout, ref_layout)
         if key == "body_glb":
             ref_layout = world
+        if key == "lite_glb":
+            stock_lite = info["tris"]
+        elif key.endswith("/lite_glb") and vid == "kart_base":
+            # Preserve the worst-case four-car frame budget when swapping a kit.
+            limit = min(limit, stock_lite)
         if "Mat_PaintPrimary" not in info["materials"]:
             fail(f"vehicle {vid} ({key}) missing material Mat_PaintPrimary")
         if info["tris"] > limit:

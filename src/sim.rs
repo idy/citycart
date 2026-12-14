@@ -250,6 +250,7 @@ pub struct Racer {
     pub id: usize,
     pub name: String,
     pub vehicle_id: String,
+    pub body_kit: usize,
     pub paint_hex: String,
     pub flame_hex: String,
     pub style: AiStyle,
@@ -351,6 +352,11 @@ impl Racer {
             id,
             name,
             vehicle_id: def.id.clone(),
+            body_kit: if style == AiStyle::Player {
+                def.kit_index(&kart.body_kit)
+            } else {
+                0
+            },
             paint_hex: kart.paint.clone(),
             flame_hex: kart.flame.clone(),
             style,
@@ -2418,6 +2424,26 @@ pub fn format_time_ms(ms: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_kits_are_player_cosmetics_only() {
+        let reg = Registry::load().unwrap();
+        let mut save = SaveData::fresh(&reg);
+        let base = reg.vehicle("kart_base");
+        save.active_kart_mut().upgrades.engine = 4;
+        let stats = save.active_kart().computed(base);
+        for id in ["gale", "blaze"] {
+            save.active_kart_mut().body_kit = id.into();
+            let race = RaceSession::new(&reg, &save, RaceMode::StreetRace, "shanghai_bund", None, None);
+            let player = race.player();
+            assert_eq!(player.vehicle_id, "kart_base");
+            assert_ne!(player.body_kit, 0);
+            assert_eq!(base.body_kits[player.body_kit].id, id);
+            assert_eq!(player.stats.speed_mult, stats.speed_mult);
+            assert_eq!(player.upgrade_levels[0], 4);
+            assert!(race.racers.iter().skip(1).all(|r| r.body_kit == 0));
+        }
+    }
 
     #[test]
     fn bike_pedals_on_power_and_banks_into_the_corner() {

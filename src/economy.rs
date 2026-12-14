@@ -2,7 +2,7 @@
 //! scrap-for-coins economy (with last-car anti-deadlock), 5-tier License
 //! progression, and atomic `save.json` persistence.
 
-use crate::registry::{Registry, VehicleDef};
+use crate::registry::{Registry, VehicleDef, DEFAULT_BODY_KIT};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -22,6 +22,13 @@ const STARTER_KART_SCHEMA: u32 = 2;
 pub const PAINT_PALETTE: [&str; 7] = [
     "#FACC15", "#F8FAFC", "#E53E29", "#38BDF8", "#10B981", "#A855F7", "#EC4899",
 ];
+/// Keep the seven shop swatches in order. A unique factory finish stays selectable.
+pub fn paint_colors(factory: &str) -> impl Iterator<Item = &str> {
+    PAINT_PALETTE
+        .into_iter()
+        .chain((!PAINT_PALETTE.contains(&factory)).then_some(factory))
+}
+
 pub const FLAME_PALETTE: [&str; 5] = [
     "#22D3EE", "#FBBF24", "#A855F7", "#34D399", "#F97316",
 ];
@@ -251,6 +258,10 @@ impl UpgradeLevels {
     }
 }
 
+fn default_body_kit() -> String {
+    DEFAULT_BODY_KIT.into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KartInstance {
     pub uid: u32,
@@ -261,6 +272,9 @@ pub struct KartInstance {
     pub upgrades: UpgradeLevels,
     pub invested_coins: u32,
     pub trophies: u32,
+    /// Cosmetic only. The stable ID survives reordering the vehicle manifest.
+    #[serde(default = "default_body_kit")]
+    pub body_kit: String,
     pub paint: String,
     pub flame: String,
     pub owned_paints: Vec<String>,
@@ -290,6 +304,7 @@ impl KartInstance {
             upgrades: UpgradeLevels::default(),
             invested_coins: 0,
             trophies: 0,
+            body_kit: default_body_kit(),
             paint: def.default_paint.clone(),
             flame: def.default_flame.clone(),
             owned_paints: vec![def.default_paint.clone()],
@@ -495,6 +510,12 @@ impl SaveData {
             self.garage.push(KartInstance::new(uid, reg.vehicle("kart_base")));
             self.next_uid = uid + 1;
         }
+        for kart in &mut self.garage {
+            let def = reg.vehicle(&kart.vehicle_id);
+            if kart.body_kit != DEFAULT_BODY_KIT && def.kit_index(&kart.body_kit) == 0 {
+                kart.body_kit = default_body_kit();
+            }
+        }
         self.schema = self.schema.max(STARTER_KART_SCHEMA);
         if !self.garage.iter().any(|k| k.uid == self.active_uid) {
             self.active_uid = self.garage[0].uid;
@@ -623,6 +644,14 @@ impl SaveData {
         Ok(cur + 1)
     }
 
+    pub fn equip_body_kit(&mut self, reg: &Registry, index: usize) {
+        let kart = self.active_kart_mut();
+        if let Some(kit) = reg.vehicle(&kart.vehicle_id).body_kits.get(index) {
+            kart.body_kit.clone_from(&kit.id);
+            self.persist();
+        }
+    }
+
     pub fn set_paint(&mut self, hex: &str) -> Result<(), &'static str> {
         let owned = self.active_kart().owned_paints.iter().any(|p| p == hex);
         if !owned {
@@ -713,6 +742,59 @@ impl SaveData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kits_round_trip_per_kart_without_spending_or_replacing_progress() {
+        let reg = Registry::load().unwrap();
+        let def = reg.vehicle("kart_base");
+        let mut save = SaveData::fresh(&reg);
+        save.save_dir = std::env::temp_dir().join(format!("citycart_kit_test_{}", std::process::id()));
+        save.garage.push(KartInstance::new(3, def));
+        save.next_uid = 4;
+        save.coins = 0;
+        save.active_kart_mut().upgrades.nitro = 3;
+        save.active_kart_mut().races_run = 7;
+        save.active_kart_mut().paint = PAINT_PALETTE[2].into();
+        let mut expected = serde_json::to_value(&save).unwrap();
+        for id in ["gale", "blaze", DEFAULT_BODY_KIT] {
+            save.equip_body_kit(&reg, def.kit_index(id));
+            expected["garage"][0]["body_kit"] = id.into();
+            let bytes = std::fs::read(save.save_dir.join("save.json")).unwrap();
+            let mut restored: SaveData = serde_json::from_slice(&bytes).unwrap();
+            restored.restore_garage(&reg);
+            assert_eq!(serde_json::to_value(&restored).unwrap(), expected);
+        }
+        let paints: Vec<_> = paint_colors(&def.default_paint).collect();
+        assert_eq!(paints.len(), 8);
+        assert_eq!(paints[7], "#2665F5");
+        assert_eq!(paint_colors(&reg.vehicle("ofo199").default_paint).count(), 7);
+        assert_eq!(paint_colors(&reg.vehicle("tofu86").default_paint).count(), 7);
+        let investment = save.active_kart().invested_coins;
+        save.set_paint(paints[7]).unwrap();
+        assert_eq!(save.active_kart().paint, def.default_paint);
+        assert_eq!(save.active_kart().invested_coins, investment);
+        assert_eq!(save.coins, 0);
+        std::fs::remove_file(save.save_dir.join("save.json")).unwrap();
+        std::fs::remove_dir(save.save_dir).unwrap();
+    }
+
+    #[test]
+    fn old_or_missing_body_kits_fall_back_to_stock() {
+        let reg = Registry::load().unwrap();
+        let mut raw = serde_json::to_value(SaveData::fresh(&reg)).unwrap();
+        raw["garage"][0].as_object_mut().unwrap().remove("body_kit");
+        raw["garage"][1]["body_kit"] = "gale".into();
+        let mut restored: SaveData = serde_json::from_value(raw).unwrap();
+        restored.restore_garage(&reg);
+        assert_eq!(restored.garage.len(), 2);
+        assert_eq!(restored.garage[0].body_kit, "aurora");
+        assert_eq!(restored.garage[1].vehicle_id, "ofo199");
+        assert!(reg.vehicle("ofo199").body_kits.is_empty());
+        assert!(reg.vehicle("tofu86").body_kits.is_empty());
+        restored.active_kart_mut().body_kit = "retired".into();
+        restored.restore_garage(&reg);
+        assert_eq!(restored.active_kart().body_kit, "aurora");
+    }
 
     #[test]
     fn driver_choice_round_trips_and_unknown_drivers_do_not_reset_progress() {
