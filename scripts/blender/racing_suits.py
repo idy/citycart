@@ -248,6 +248,14 @@ def _boot(r, s, scarf):
 def build_suit(r, suit, scarf):
     """Build the torso at the seat origin, reserving bicycle legs for runtime IK."""
     shoulder = -0.229 if r.bike else -0.01
+    # Keep the lower ring inside the scarf and the top one inside the
+    # skull. The cyclist leans further forward than the seated driver.
+    r.stroke(
+        "ivory",
+        [(0, shoulder, 0.355), (0, r.h.y - 0.008, r.h.z - 0.110)],
+        [0.073, 0.066],
+        12 if r.close else 5,
+    )
     _jacket(r, suit, scarf, shoulder)
     _neckerchief(r, suit, scarf, shoulder)
     for side in (-1, 1):
