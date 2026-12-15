@@ -1,6 +1,6 @@
 id = "io.github.idy.citycart"
 name = "CityCart"
-version = "0.3.2"
+version = "0.3.3"
 kind = "app"
 category = "game"
 subcategories = ["racing", "arcade"]
